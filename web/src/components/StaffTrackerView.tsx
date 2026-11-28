@@ -22,9 +22,41 @@ import type {
   StaffAggregatedRow,
   StaffAlert,
   StaffDailyStat,
+  StaffMeeting,
+  StaffMeetingAttendance,
+  StaffOwnerNote,
   StaffTrackerSettings,
   TodayStaffChecklistRow,
 } from '../types';
+
+function computeKpi(
+  row: StaffAggregatedRow,
+  effectiveTargetDays: number,
+  dailyChatTarget: number
+): { score: number; grade: 'S' | 'A' | 'B' | 'C' | 'D'; badge: string } {
+  const daysPts = Math.min(40, (row.active_days / Math.max(1, effectiveTargetDays)) * 40);
+  const chatPts = Math.min(
+    30,
+    (row.general_messages / Math.max(1, effectiveTargetDays * dailyChatTarget)) * 30
+  );
+  const voicePts = Math.min(15, (row.voice_minutes / Math.max(1, effectiveTargetDays * 30)) * 15);
+  const taskTotal =
+    row.pr_new_member_greets +
+    row.pr_revivals * 3 +
+    row.mod_timeouts +
+    row.mod_kicks +
+    row.mod_bans +
+    row.mod_logs +
+    row.division_tasks * 2;
+  const taskPts = Math.min(15, (taskTotal / Math.max(1, effectiveTargetDays * 2)) * 15);
+
+  const score = Math.round(daysPts + chatPts + voicePts + taskPts);
+  if (score >= 90) return { score, grade: 'S', badge: 'bg-amber-400/25 text-amber-300 border-amber-400/40' };
+  if (score >= 75) return { score, grade: 'A', badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' };
+  if (score >= 60) return { score, grade: 'B', badge: 'bg-sky-500/20 text-sky-300 border-sky-500/40' };
+  if (score >= 40) return { score, grade: 'C', badge: 'bg-orange-500/20 text-orange-300 border-orange-500/40' };
+  return { score, grade: 'D', badge: 'bg-red-500/20 text-red-300 border-red-500/40' };
+}
 
 const ACTIVITY_META: Record<StaffActivityType, { label: string; color: string }> = {
   general_chat: { label: '💬 General Chat', color: 'bg-indigo-500/20 text-indigo-300' },
@@ -46,7 +78,7 @@ function formatVoice(mins: number): string {
 }
 
 export function StaffTrackerView({ onOpenChat }: Props) {
-  const [tab, setTab] = useState<'overview' | 'logs' | 'settings'>('overview');
+  const [tab, setTab] = useState<'overview' | 'logs' | 'meetings' | 'settings'>('overview');
   const [range, setRange] = useState<'week' | 'month' | 'all'>('week');
   const [staff, setStaff] = useState<StaffAggregatedRow[]>([]);
   const [alerts, setAlerts] = useState<StaffAlert[]>([]);
@@ -56,6 +88,17 @@ export function StaffTrackerView({ onOpenChat }: Props) {
     Array<{ id: string; name: string; parentName: string | null }>
   >([]);
   const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+  const [voiceChannels, setVoiceChannels] = useState<
+    Array<{ id: string; name: string; memberCount: number }>
+  >([]);
+
+  // Meetings (Absensi Rapat)
+  const [meetings, setMeetings] = useState<StaffMeeting[]>([]);
+  const [selectedMeeting, setSelectedMeeting] = useState<StaffMeeting | null>(null);
+  const [meetingAttendance, setMeetingAttendance] = useState<StaffMeetingAttendance[]>([]);
+  const [newMeetingTitle, setNewMeetingTitle] = useState('');
+  const [newMeetingVcId, setNewMeetingVcId] = useState('');
+  const [creatingMeeting, setCreatingMeeting] = useState(false);
 
   // Today Checklist & Live Activity Logs
   const [todayDateWib, setTodayDateWib] = useState('');
@@ -69,9 +112,11 @@ export function StaffTrackerView({ onOpenChat }: Props) {
   const [warningAlertId, setWarningAlertId] = useState<number | null>(null);
   const [bannerMsg, setBannerMsg] = useState('');
 
-  // Staff Detail Modal (30-day daily history)
+  // Staff Detail Modal (30-day daily history + Private Owner Notes)
   const [detailStaff, setDetailStaff] = useState<StaffAggregatedRow | null>(null);
   const [detailHistory, setDetailHistory] = useState<StaffDailyStat[]>([]);
+  const [detailNotes, setDetailNotes] = useState<StaffOwnerNote[]>([]);
+  const [newNoteText, setNewNoteText] = useState('');
 
   // Leave / Izin Modal
   const [leaveTarget, setLeaveTarget] = useState<StaffAggregatedRow | null>(null);
@@ -93,6 +138,7 @@ export function StaffTrackerView({ onOpenChat }: Props) {
       roles: Array<{ id: string; name: string; color: string }>;
       channels: Array<{ id: string; name: string; parentName: string | null }>;
       categories: Array<{ id: string; name: string }>;
+      voiceChannels: Array<{ id: string; name: string; memberCount: number }>;
     }>(`/api/staff-tracker/dashboard?range=${range}`);
     setStaff(res.staff);
     setAlerts(res.alerts);
@@ -100,6 +146,69 @@ export function StaffTrackerView({ onOpenChat }: Props) {
     setRoles(res.roles);
     setChannels(res.channels);
     setCategories(res.categories);
+    setVoiceChannels(res.voiceChannels || []);
+    if (!newMeetingVcId && res.voiceChannels?.length > 0) {
+      setNewMeetingVcId(res.voiceChannels[0].id);
+    }
+  }
+
+  async function loadMeetings() {
+    const res = await apiFetch<{ meetings: StaffMeeting[] }>('/api/staff-tracker/meetings');
+    setMeetings(res.meetings);
+  }
+
+  async function loadMeetingAttendance(m: StaffMeeting) {
+    setSelectedMeeting(m);
+    const res = await apiFetch<{ attendance: StaffMeetingAttendance[] }>(
+      `/api/staff-tracker/meetings/${m.id}`
+    );
+    setMeetingAttendance(res.attendance);
+  }
+
+  async function handleSnapshotMeeting(e: FormEvent) {
+    e.preventDefault();
+    if (!newMeetingTitle.trim() || !newMeetingVcId) return;
+    setCreatingMeeting(true);
+    try {
+      const res = await apiFetch<{
+        meeting: StaffMeeting;
+        attendance: StaffMeetingAttendance[];
+      }>('/api/staff-tracker/meetings', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: newMeetingTitle.trim(),
+          voice_channel_id: newMeetingVcId,
+        }),
+      });
+      setNewMeetingTitle('');
+      setSelectedMeeting(res.meeting);
+      setMeetingAttendance(res.attendance);
+      setBannerMsg(
+        `✅ Absensi rapat "${res.meeting.title}" terekam! Hadir: ${res.meeting.hadir_count}, Izin: ${res.meeting.izin_count}, Alpha: ${res.meeting.alpha_count}`
+      );
+      setTimeout(() => setBannerMsg(''), 4500);
+      await loadMeetings();
+    } finally {
+      setCreatingMeeting(false);
+    }
+  }
+
+  async function handleChangeAttendance(attId: number, status: 'hadir' | 'izin' | 'alpha') {
+    await apiFetch(`/api/staff-tracker/meetings/attendance/${attId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    if (selectedMeeting) {
+      await loadMeetingAttendance(selectedMeeting);
+      await loadMeetings();
+    }
+  }
+
+  async function handleDeleteMeeting(id: number) {
+    if (!confirm('Hapus data absensi rapat ini?')) return;
+    await apiFetch(`/api/staff-tracker/meetings/${id}`, { method: 'DELETE' });
+    if (selectedMeeting?.id === id) setSelectedMeeting(null);
+    await loadMeetings();
   }
 
   async function loadLogs() {
@@ -123,6 +232,8 @@ export function StaffTrackerView({ onOpenChat }: Props) {
   useEffect(() => {
     if (tab === 'logs') {
       void loadLogs();
+    } else if (tab === 'meetings') {
+      void loadMeetings();
     }
   }, [tab, logUserFilter, logTypeFilter]);
 
@@ -188,10 +299,30 @@ export function StaffTrackerView({ onOpenChat }: Props) {
 
   async function openDetail(row: StaffAggregatedRow) {
     setDetailStaff(row);
-    const res = await apiFetch<{ history: StaffDailyStat[] }>(
+    const res = await apiFetch<{ history: StaffDailyStat[]; notes: StaffOwnerNote[] }>(
       `/api/staff-tracker/staff/${row.discord_user_id}`
     );
     setDetailHistory(res.history);
+    setDetailNotes(res.notes || []);
+  }
+
+  async function handleAddNote(e: FormEvent) {
+    e.preventDefault();
+    if (!detailStaff || !newNoteText.trim()) return;
+    const res = await apiFetch<{ note: StaffOwnerNote }>(
+      `/api/staff-tracker/staff/${detailStaff.discord_user_id}/notes`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ note: newNoteText.trim() }),
+      }
+    );
+    setDetailNotes((prev) => [res.note, ...prev]);
+    setNewNoteText('');
+  }
+
+  async function handleDeleteNote(noteId: number) {
+    await apiFetch(`/api/staff-tracker/notes/${noteId}`, { method: 'DELETE' });
+    setDetailNotes((prev) => prev.filter((n) => n.id !== noteId));
   }
 
   async function handleSaveLeave(e: FormEvent) {
@@ -317,6 +448,14 @@ export function StaffTrackerView({ onOpenChat }: Props) {
             }`}
           >
             Log & Cek Hari Ini
+          </button>
+          <button
+            onClick={() => setTab('meetings')}
+            className={`px-3 py-1.5 rounded-md font-medium cursor-pointer ${
+              tab === 'meetings' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Absensi Rapat
           </button>
           <button
             onClick={() => setTab('settings')}
@@ -509,6 +648,7 @@ export function StaffTrackerView({ onOpenChat }: Props) {
               <thead className="bg-slate-950/70 text-slate-400 uppercase text-[11px] border-b border-slate-800">
                 <tr>
                   <th className="p-3">Staff & Divisi</th>
+                  <th className="p-3">KPI / Grade</th>
                   <th className="p-3">Hari Aktif</th>
                   <th className="p-3">General Chat</th>
                   <th className="p-3">Voice (Anti-AFK)</th>
@@ -521,13 +661,20 @@ export function StaffTrackerView({ onOpenChat }: Props) {
               <tbody className="divide-y divide-slate-800">
                 {staff.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="p-8 text-center text-slate-500">
+                    <td colSpan={9} className="p-8 text-center text-slate-500">
                       Belum ada data staff. Buka tab <strong>Pengaturan</strong> untuk memilih Role Seasonal Staff & Channel, lalu klik <strong>Sync Staff</strong>!
                     </td>
                   </tr>
                 )}
-                {staff.map((s) => {
+                {[...staff]
+                  .sort(
+                    (a, b) =>
+                      computeKpi(b, effectiveTargetDays, dailyChatTarget).score -
+                      computeKpi(a, effectiveTargetDays, dailyChatTarget).score
+                  )
+                  .map((s) => {
                   const modTotal = s.mod_timeouts + s.mod_kicks + s.mod_bans + s.mod_logs;
+                  const kpi = computeKpi(s, effectiveTargetDays, dailyChatTarget);
                   const pct =
                     range === 'week'
                       ? Math.min(100, Math.round((s.active_days / Math.max(1, targetDays)) * 100))
@@ -536,7 +683,24 @@ export function StaffTrackerView({ onOpenChat }: Props) {
                     <tr key={s.discord_user_id} className="hover:bg-slate-800/40">
                       <td className="p-3">
                         <div className="font-semibold text-white">{s.display_name || s.username}</div>
-                        <div className="text-[11px] text-indigo-300">{s.division}</div>
+                        <div className="text-[11px] text-indigo-300">
+                          {s.division}
+                          {(s.appreciation_count > 0 || s.warning_count > 0) && (
+                            <span className="ml-1.5 text-[10px] text-slate-400">
+                              (⭐{s.appreciation_count || 0} / ⚠️{s.warning_count || 0})
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${kpi.badge}`}
+                          >
+                            {kpi.grade}
+                          </span>
+                          <span className="font-semibold text-white">{kpi.score}</span>
+                        </div>
                       </td>
                       <td className="p-3">
                         <div className="font-semibold text-white">
@@ -1072,6 +1236,159 @@ export function StaffTrackerView({ onOpenChat }: Props) {
         </div>
       )}
 
+      {tab === 'meetings' && (
+        <div className="space-y-6">
+          {/* Snapshot Live Voice Meeting */}
+          <form
+            onSubmit={handleSnapshotMeeting}
+            className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-white">🎙️ Catat Absensi Rapat Voice Otomatis</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Saat rapat berlangsung di Voice Channel, klik tombol di bawah — bot otomatis mencatat staff yang <strong>Hadir</strong> di VC, sedang <strong>Izin</strong>, atau <strong>Alpha</strong>!
+              </p>
+            </div>
+            <div className="grid sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Judul Rapat *</label>
+                <input
+                  required
+                  value={newMeetingTitle}
+                  onChange={(e) => setNewMeetingTitle(e.target.value)}
+                  placeholder="Contoh: Rapat Evaluasi Mingguan"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Voice Channel Rapat *</label>
+                <select
+                  required
+                  value={newMeetingVcId}
+                  onChange={(e) => setNewMeetingVcId(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                >
+                  <option value="">— Pilih Voice Channel —</option>
+                  {voiceChannels.map((vc) => (
+                    <option key={vc.id} value={vc.id}>
+                      🔊 {vc.name} ({vc.memberCount} orang di VC)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={creatingMeeting || !newMeetingVcId}
+                className="py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+              >
+                {creatingMeeting ? 'Merekam...' : 'Catat Absen Sekarang'}
+              </button>
+            </div>
+          </form>
+
+          {/* Meetings History */}
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <h3 className="text-sm font-semibold text-white">Riwayat Rapat ({meetings.length})</h3>
+              {meetings.length === 0 ? (
+                <p className="text-xs text-slate-500 py-6 text-center">Belum ada absensi rapat tercatat.</p>
+              ) : (
+                <div className="space-y-2 max-h-[55vh] overflow-y-auto">
+                  {meetings.map((m) => (
+                    <div
+                      key={m.id}
+                      onClick={() => void loadMeetingAttendance(m)}
+                      className={`p-3 rounded-xl border cursor-pointer transition ${
+                        selectedMeeting?.id === m.id
+                          ? 'bg-slate-800 border-indigo-500'
+                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-xs text-white">{m.title}</div>
+                          <div className="text-[11px] text-slate-400">
+                            🔊 {m.voice_channel_name} • {m.date_wib}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <a
+                            href={`/api/staff-tracker/meetings/${m.id}/export/csv`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-white"
+                            title="Export CSV"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </a>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteMeeting(m.id);
+                            }}
+                            className="p-1 rounded hover:bg-red-500/20 text-slate-500 hover:text-red-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex gap-2 mt-2 text-[11px]">
+                        <span className="text-emerald-400">✅ Hadir: {m.hadir_count || 0}</span>
+                        <span className="text-sky-400">🏖️ Izin: {m.izin_count || 0}</span>
+                        <span className="text-red-400">❌ Alpha: {m.alpha_count || 0}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Selected Meeting Roster */}
+            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+              <h3 className="text-sm font-semibold text-white">
+                {selectedMeeting ? `Detail Kehadiran: ${selectedMeeting.title}` : 'Pilih Rapat di Sebelah Kiri'}
+              </h3>
+              {selectedMeeting && (
+                <div className="space-y-1.5 max-h-[55vh] overflow-y-auto">
+                  {meetingAttendance.map((a) => (
+                    <div
+                      key={a.id}
+                      className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-white truncate">
+                          {a.display_name || a.username}
+                        </div>
+                        <div className="text-[10px] text-slate-500">{a.division}</div>
+                      </div>
+                      <select
+                        value={a.status}
+                        onChange={(e) =>
+                          void handleChangeAttendance(
+                            a.id,
+                            e.target.value as 'hadir' | 'izin' | 'alpha'
+                          )
+                        }
+                        className={`px-2 py-1 rounded-md border text-[11px] font-medium ${
+                          a.status === 'hadir'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                            : a.status === 'izin'
+                            ? 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                            : 'bg-red-500/15 border-red-500/30 text-red-300'
+                        }`}
+                      >
+                        <option value="hadir">✅ Hadir</option>
+                        <option value="izin">🏖️ Izin</option>
+                        <option value="alpha">❌ Alpha</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === 'settings' && settings && (
         <form
           onSubmit={handleSaveSettings}
@@ -1365,14 +1682,14 @@ export function StaffTrackerView({ onOpenChat }: Props) {
         </form>
       )}
 
-      {/* Staff 30-day Detail Modal */}
+      {/* Staff 30-day Detail & Rapor Rahasia Modal */}
       {detailStaff && (
         <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 max-h-[85dvh] overflow-y-auto">
+          <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5 max-h-[88dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="font-semibold text-white">
-                  Detail Harian: {detailStaff.display_name || detailStaff.username}
+                  Rapor & Detail: {detailStaff.display_name || detailStaff.username}
                 </h3>
                 <p className="text-xs text-slate-400">
                   {detailStaff.division} • Pasif {detailStaff.inactive_days} hari
@@ -1381,6 +1698,77 @@ export function StaffTrackerView({ onOpenChat }: Props) {
               <button onClick={() => setDetailStaff(null)} className="cursor-pointer">
                 <X className="w-4 h-4 text-slate-400" />
               </button>
+            </div>
+
+            {/* Rapor KPI & Apresiasi/Teguran */}
+            {(() => {
+              const kpi = computeKpi(detailStaff, effectiveTargetDays, dailyChatTarget);
+              return (
+                <div className="grid grid-cols-3 gap-2.5 text-center">
+                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
+                    <div className="text-[11px] text-slate-400">Skor KPI & Grade</div>
+                    <div className="text-lg font-bold text-white mt-0.5">
+                      {kpi.score} <span className="text-amber-300">({kpi.grade})</span>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
+                    <div className="text-[11px] text-slate-400">Total Apresiasi</div>
+                    <div className="text-lg font-bold text-emerald-400 mt-0.5">
+                      ⭐ {detailStaff.appreciation_count || 0}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
+                    <div className="text-[11px] text-slate-400">Total Teguran</div>
+                    <div className="text-lg font-bold text-red-400 mt-0.5">
+                      ⚠️ {detailStaff.warning_count || 0}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Private Owner Evaluation Notes */}
+            <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+              <h4 className="text-xs font-semibold text-white">
+                🔒 Catatan Evaluasi Rahasia Owner ({detailNotes.length})
+              </h4>
+              <form onSubmit={handleAddNote} className="flex gap-2">
+                <input
+                  value={newNoteText}
+                  onChange={(e) => setNewNoteText(e.target.value)}
+                  placeholder="Tambah catatan rapor (misal: sigap handle drama / sering telat rapat)..."
+                  className="flex-1 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium cursor-pointer"
+                >
+                  Simpan
+                </button>
+              </form>
+              {detailNotes.length > 0 && (
+                <div className="space-y-1.5 max-h-36 overflow-y-auto pt-1">
+                  {detailNotes.map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-2 rounded-lg bg-slate-900 border border-slate-800 flex items-start justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <p className="text-slate-200">{n.note}</p>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          {n.created_by} • {new Date(n.created_at + 'Z').toLocaleDateString('id-ID')}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => void handleDeleteNote(n.id)}
+                        className="text-slate-500 hover:text-red-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {detailHistory.length === 0 ? (

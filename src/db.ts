@@ -30,6 +30,9 @@ import type {
   StaffActivityType,
   StaffAlert,
   StaffDailyStat,
+  StaffMeeting,
+  StaffMeetingAttendance,
+  StaffOwnerNote,
   StaffProfile,
   StaffTrackerSettings,
   Survey,
@@ -361,7 +364,48 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
   CREATE INDEX IF NOT EXISTS idx_warnings_target ON warnings(target_discord_id);
   CREATE INDEX IF NOT EXISTS idx_partners_pic ON partners(pic_discord_id);
+
+  CREATE TABLE IF NOT EXISTS staff_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    discord_user_id TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS staff_meetings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    voice_channel_id TEXT NOT NULL,
+    voice_channel_name TEXT NOT NULL,
+    date_wib TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS staff_meeting_attendance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id INTEGER NOT NULL REFERENCES staff_meetings(id) ON DELETE CASCADE,
+    discord_user_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    division TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'alpha',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(meeting_id, discord_user_id)
+  );
 `);
+
+try {
+  db.exec('ALTER TABLE staff_profiles ADD COLUMN appreciation_count INTEGER NOT NULL DEFAULT 0');
+} catch {
+  // Already exists
+}
+try {
+  db.exec('ALTER TABLE staff_profiles ADD COLUMN warning_count INTEGER NOT NULL DEFAULT 0');
+} catch {
+  // Already exists
+}
 
 // Seed default templates if empty
 const templateCount = db.prepare('SELECT COUNT(*) as c FROM templates').get() as { c: number };
@@ -2001,8 +2045,111 @@ export function setStaffLeaveStatus(
 
 export function markStaffWarned(discordUserId: string): void {
   db.prepare(
-    "UPDATE staff_profiles SET last_warned_at = ?, updated_at = datetime('now') WHERE discord_user_id = ?"
+    "UPDATE staff_profiles SET last_warned_at = ?, warning_count = warning_count + 1, updated_at = datetime('now') WHERE discord_user_id = ?"
   ).run(new Date().toISOString(), discordUserId);
+}
+
+export function incrementStaffAppreciation(discordUserId: string): void {
+  db.prepare(
+    "UPDATE staff_profiles SET appreciation_count = appreciation_count + 1, updated_at = datetime('now') WHERE discord_user_id = ?"
+  ).run(discordUserId);
+}
+
+// ---- Private Owner Notes (Rapor Staff) ----
+
+export function listStaffNotes(discordUserId: string): StaffOwnerNote[] {
+  return db
+    .prepare('SELECT * FROM staff_notes WHERE discord_user_id = ? ORDER BY id DESC')
+    .all(discordUserId) as unknown as StaffOwnerNote[];
+}
+
+export function addStaffNote(
+  discordUserId: string,
+  note: string,
+  createdBy: string
+): StaffOwnerNote {
+  const info = db
+    .prepare('INSERT INTO staff_notes (discord_user_id, note, created_by) VALUES (?, ?, ?)')
+    .run(discordUserId, note.trim(), createdBy);
+  return db
+    .prepare('SELECT * FROM staff_notes WHERE id = ?')
+    .get(Number(info.lastInsertRowid)) as unknown as StaffOwnerNote;
+}
+
+export function deleteStaffNote(noteId: number): void {
+  db.prepare('DELETE FROM staff_notes WHERE id = ?').run(noteId);
+}
+
+// ---- Voice Meeting Attendance ----
+
+export function createStaffMeeting(data: {
+  title: string;
+  voice_channel_id: string;
+  voice_channel_name: string;
+  date_wib: string;
+  created_by: string;
+  attendees: Array<{
+    discord_user_id: string;
+    username: string;
+    display_name: string;
+    division: string;
+    status: 'hadir' | 'izin' | 'alpha';
+  }>;
+}): StaffMeeting {
+  const info = db
+    .prepare(
+      'INSERT INTO staff_meetings (title, voice_channel_id, voice_channel_name, date_wib, created_by) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(
+      data.title,
+      data.voice_channel_id,
+      data.voice_channel_name,
+      data.date_wib,
+      data.created_by
+    );
+  const meetingId = Number(info.lastInsertRowid);
+  const insertAtt = db.prepare(
+    `INSERT OR REPLACE INTO staff_meeting_attendance (
+      meeting_id, discord_user_id, username, display_name, division, status
+    ) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  for (const a of data.attendees) {
+    insertAtt.run(meetingId, a.discord_user_id, a.username, a.display_name, a.division, a.status);
+  }
+  return listStaffMeetings().find((m) => m.id === meetingId)!;
+}
+
+export function listStaffMeetings(): StaffMeeting[] {
+  return db
+    .prepare(
+      `SELECT m.*,
+        (SELECT COUNT(*) FROM staff_meeting_attendance a WHERE a.meeting_id = m.id AND a.status = 'hadir') as hadir_count,
+        (SELECT COUNT(*) FROM staff_meeting_attendance a WHERE a.meeting_id = m.id AND a.status = 'izin') as izin_count,
+        (SELECT COUNT(*) FROM staff_meeting_attendance a WHERE a.meeting_id = m.id AND a.status = 'alpha') as alpha_count
+       FROM staff_meetings m ORDER BY m.id DESC LIMIT 50`
+    )
+    .all() as unknown as StaffMeeting[];
+}
+
+export function listStaffMeetingAttendance(meetingId: number): StaffMeetingAttendance[] {
+  return db
+    .prepare(
+      `SELECT * FROM staff_meeting_attendance
+       WHERE meeting_id = ?
+       ORDER BY CASE status WHEN 'hadir' THEN 0 WHEN 'izin' THEN 1 ELSE 2 END, display_name ASC`
+    )
+    .all(meetingId) as unknown as StaffMeetingAttendance[];
+}
+
+export function updateMeetingAttendanceStatus(
+  attId: number,
+  status: 'hadir' | 'izin' | 'alpha'
+): void {
+  db.prepare('UPDATE staff_meeting_attendance SET status = ? WHERE id = ?').run(status, attId);
+}
+
+export function deleteStaffMeeting(meetingId: number): void {
+  db.prepare('DELETE FROM staff_meetings WHERE id = ?').run(meetingId);
 }
 
 export type StaffDailyMetricField =

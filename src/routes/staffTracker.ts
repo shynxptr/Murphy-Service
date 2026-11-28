@@ -4,7 +4,11 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from '../auth.js'
 import { discordClient, sendMessageToDiscord } from '../bot.js';
 import {
   addMessage,
+  addStaffNote,
+  createStaffMeeting,
   createWarning,
+  deleteStaffMeeting,
+  deleteStaffNote,
   dismissStaffAlert,
   getAggregatedStaffStats,
   getConversationById,
@@ -13,13 +17,18 @@ import {
   getStaffProfile,
   getStaffTrackerSettings,
   getTodayStaffChecklist,
+  incrementStaffAppreciation,
   listActiveStaffAlerts,
   listStaffActivityLogs,
+  listStaffMeetingAttendance,
+  listStaffMeetings,
+  listStaffNotes,
   logAudit,
   markStaffAlertWarned,
   markStaffWarned,
   saveStaffTrackerSettings,
   setStaffLeaveStatus,
+  updateMeetingAttendanceStatus,
   upsertConversation,
 } from '../db.js';
 import { emitNewMessage } from '../realtime.js';
@@ -29,6 +38,7 @@ import {
   getWibStartOfWeekDateString,
   listGuildRolesAndChannels,
   runGhostingCheck,
+  snapshotVoiceMeetingAttendees,
   syncSeasonalStaffFromGuild,
 } from '../staffTracker.js';
 import type { StaffTrackerSettings } from '../types.js';
@@ -78,7 +88,104 @@ staffTrackerRouter.get('/staff/:userId', (req, res) => {
     return;
   }
   const history = getStaffDailyHistory(userId, 30);
-  res.json({ profile, history });
+  const notes = listStaffNotes(userId);
+  res.json({ profile, history, notes });
+});
+
+// ---- Private Owner Evaluation Notes (Rapor Staff) ----
+staffTrackerRouter.post('/staff/:userId/notes', (req: AuthenticatedRequest, res) => {
+  const userId = String(req.params.userId || '').trim();
+  const note = String(req.body.note || '').trim();
+  if (!note) {
+    res.status(400).json({ error: 'Isi catatan tidak boleh kosong.' });
+    return;
+  }
+  const saved = addStaffNote(userId, note, req.user!.name);
+  res.status(201).json({ note: saved });
+});
+
+staffTrackerRouter.delete('/notes/:noteId', (req, res) => {
+  deleteStaffNote(Number(req.params.noteId));
+  res.json({ ok: true });
+});
+
+// ---- Voice Meeting Attendance ----
+staffTrackerRouter.get('/meetings', (_req, res) => {
+  res.json({ meetings: listStaffMeetings() });
+});
+
+staffTrackerRouter.post('/meetings', async (req: AuthenticatedRequest, res) => {
+  const { title, voice_channel_id } = req.body as {
+    title?: string;
+    voice_channel_id?: string;
+  };
+  if (!title?.trim() || !voice_channel_id?.trim()) {
+    res.status(400).json({ error: 'Judul rapat dan Voice Channel wajib diisi.' });
+    return;
+  }
+  try {
+    const snap = await snapshotVoiceMeetingAttendees(discordClient, voice_channel_id.trim());
+    const meeting = createStaffMeeting({
+      title: title.trim(),
+      voice_channel_id: voice_channel_id.trim(),
+      voice_channel_name: snap.channelName,
+      date_wib: getWibDateString(),
+      created_by: req.user!.name,
+      attendees: snap.attendees,
+    });
+    logAudit({
+      admin_username: req.user!.username,
+      admin_name: req.user!.name,
+      admin_role: req.user!.role,
+      action: 'staff_meeting_attendance',
+      target: meeting.title,
+      details: `VC: ${meeting.voice_channel_name} (Hadir: ${meeting.hadir_count}, Izin: ${meeting.izin_count}, Alpha: ${meeting.alpha_count})`,
+    });
+    res.status(201).json({ meeting, attendance: listStaffMeetingAttendance(meeting.id) });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Gagal mengambil absensi Voice Channel.',
+    });
+  }
+});
+
+staffTrackerRouter.get('/meetings/:id', (req, res) => {
+  const id = Number(req.params.id);
+  res.json({ attendance: listStaffMeetingAttendance(id) });
+});
+
+staffTrackerRouter.patch('/meetings/attendance/:attId', (req, res) => {
+  const attId = Number(req.params.attId);
+  const status = req.body.status as 'hadir' | 'izin' | 'alpha';
+  if (status !== 'hadir' && status !== 'izin' && status !== 'alpha') {
+    res.status(400).json({ error: 'Status tidak valid.' });
+    return;
+  }
+  updateMeetingAttendanceStatus(attId, status);
+  res.json({ ok: true });
+});
+
+staffTrackerRouter.delete('/meetings/:id', (req, res) => {
+  deleteStaffMeeting(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+staffTrackerRouter.get('/meetings/:id/export/csv', (req, res) => {
+  const id = Number(req.params.id);
+  const rows = listStaffMeetingAttendance(id);
+  const header = 'DiscordID,Username,DisplayName,Division,Status';
+  const lines = rows.map((r) =>
+    [
+      r.discord_user_id,
+      `"${r.username.replace(/"/g, '""')}"`,
+      `"${r.display_name.replace(/"/g, '""')}"`,
+      `"${r.division.replace(/"/g, '""')}"`,
+      r.status.toUpperCase(),
+    ].join(',')
+  );
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="absensi-rapat-${id}.csv"`);
+  res.send([header, ...lines].join('\n'));
 });
 
 staffTrackerRouter.put('/settings', (req: AuthenticatedRequest, res) => {
@@ -271,7 +378,9 @@ staffTrackerRouter.post('/staff/:userId/feedback', async (req: AuthenticatedRequ
     dmError = err instanceof Error ? err.message : 'Gagal mengirim DM';
   }
 
-  if (type === 'warning') {
+  if (type === 'appreciation') {
+    incrementStaffAppreciation(userId);
+  } else {
     createWarning({
       target_discord_id: userId,
       target_username: username,

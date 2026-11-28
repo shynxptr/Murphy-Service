@@ -550,10 +550,10 @@ export function startStaffTrackerSchedulers(client: Client): void {
   }, 60_000);
 }
 
-// Helper for Owner Settings Dropdowns
+// Helper for Owner Settings Dropdowns (includes Voice Channels for Meeting Attendance!)
 export async function listGuildRolesAndChannels(client: Client) {
   if (!client.isReady() || !config.guildId) {
-    return { roles: [], channels: [], categories: [] };
+    return { roles: [], channels: [], categories: [], voiceChannels: [] };
   }
   try {
     const guild = await client.guilds.fetch(config.guildId);
@@ -582,9 +582,68 @@ export async function listGuildRolesAndChannels(client: Client) {
       .sort((a, b) => a.rawPosition - b.rawPosition)
       .map((c) => ({ id: c.id, name: c.name, parentName: c.parent?.name || null }));
 
-    return { roles, channels, categories };
+    const voiceChannels = Array.from(channelsCol.values())
+      .filter(
+        (c): c is NonNullable<typeof c> =>
+          Boolean(c && (c.type === ChannelType.GuildVoice || c.type === ChannelType.GuildStageVoice))
+      )
+      .sort((a, b) => a.rawPosition - b.rawPosition)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        memberCount: 'members' in c ? c.members.filter((m) => !m.user.bot).size : 0,
+      }));
+
+    return { roles, channels, categories, voiceChannels };
   } catch {
-    return { roles: [], channels: [], categories: [] };
+    return { roles: [], channels: [], categories: [], voiceChannels: [] };
   }
+}
+
+export async function snapshotVoiceMeetingAttendees(
+  client: Client,
+  voiceChannelId: string
+): Promise<{
+  channelName: string;
+  attendees: Array<{
+    discord_user_id: string;
+    username: string;
+    display_name: string;
+    division: string;
+    status: 'hadir' | 'izin' | 'alpha';
+  }>;
+}> {
+  if (!client.isReady() || !config.guildId) {
+    throw new Error('Bot Discord belum terhubung.');
+  }
+  const guild = await client.guilds.fetch(config.guildId);
+  const ch = await guild.channels.fetch(voiceChannelId);
+  if (
+    !ch ||
+    (ch.type !== ChannelType.GuildVoice && ch.type !== ChannelType.GuildStageVoice)
+  ) {
+    throw new Error('Channel tujuan harus berupa Voice/Stage Channel.');
+  }
+
+  const presentIds = new Set<string>();
+  for (const m of ch.members.values()) {
+    if (!m.user.bot) presentIds.add(m.id);
+  }
+
+  const profiles = listStaffProfiles();
+  const attendees = profiles.map((p) => {
+    let status: 'hadir' | 'izin' | 'alpha' = 'alpha';
+    if (presentIds.has(p.discord_user_id)) status = 'hadir';
+    else if (p.is_on_leave === 1) status = 'izin';
+    return {
+      discord_user_id: p.discord_user_id,
+      username: p.username,
+      display_name: p.display_name,
+      division: p.division,
+      status,
+    };
+  });
+
+  return { channelName: ch.name, attendees };
 }
 

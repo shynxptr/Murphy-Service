@@ -350,6 +350,8 @@ export interface StaffAggregatedRow {
   division: string;
   is_on_leave: number;
   leave_note: string;
+  appreciation_count: number;
+  warning_count: number;
   last_active_at: string | null;
   last_warned_at: string | null;
   inactive_days: number;
@@ -429,4 +431,36 @@ export interface TodayStaffChecklistRow {
   pr_revivals: number;
   mod_actions: number;
   division_tasks: number;
+}
+
+export interface StaffOwnerNote {
+  id: number;
+  discord_user_id: string;
+  note: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface StaffMeeting {
+  id: number;
+  title: string;
+  voice_channel_id: string;
+  voice_channel_name: string;
+  date_wib: string;
+  created_by: string;
+  created_at: string;
+  hadir_count?: number;
+  izin_count?: number;
+  alpha_count?: number;
+}
+
+export interface StaffMeetingAttendance {
+  id: number;
+  meeting_id: number;
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  division: string;
+  status: 'hadir' | 'izin' | 'alpha';
+  created_at: string;
 }
