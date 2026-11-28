@@ -9,7 +9,9 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Send,
   Settings,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -74,6 +76,14 @@ export function StaffTrackerView({ onOpenChat }: Props) {
   // Leave / Izin Modal
   const [leaveTarget, setLeaveTarget] = useState<StaffAggregatedRow | null>(null);
   const [leaveNote, setLeaveNote] = useState('');
+
+  // Quick Appreciation / Warning Modal
+  const [feedbackTarget, setFeedbackTarget] = useState<{
+    staff: StaffAggregatedRow;
+    type: 'appreciation' | 'warning';
+  } | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState('');
+  const [feedbackSending, setFeedbackSending] = useState(false);
 
   async function loadDashboard() {
     const res = await apiFetch<{
@@ -215,10 +225,68 @@ export function StaffTrackerView({ onOpenChat }: Props) {
   }
 
   const targetDays = settings?.weeklyTargetDays || 4;
+  const effectiveTargetDays =
+    range === 'month' ? targetDays * 4 : range === 'week' ? targetDays : targetDays;
   const dailyChatTarget = settings?.dailyChatTarget || 100;
   const completedTodayCount = todayChecklist.filter(
     (c) => c.general_messages >= dailyChatTarget
   ).length;
+
+  // Weekly / Monthly Recap Summary Metrics
+  const activeNonLeave = staff.filter((s) => s.is_on_leave === 0);
+  const metTargetCount = activeNonLeave.filter((s) => s.active_days >= effectiveTargetDays).length;
+  const missedTargetCount = activeNonLeave.length - metTargetCount;
+  const totalGeneralChats = staff.reduce((acc, s) => acc + s.general_messages, 0);
+  const totalVoiceMins = staff.reduce((acc, s) => acc + s.voice_minutes, 0);
+  const topPerformer = [...staff].sort(
+    (a, b) =>
+      b.active_days * 100 +
+      b.general_messages +
+      b.voice_minutes * 2 +
+      b.division_tasks * 30 -
+      (a.active_days * 100 + a.general_messages + a.voice_minutes * 2 + a.division_tasks * 30)
+  )[0];
+
+  function openFeedbackModal(row: StaffAggregatedRow, type: 'appreciation' | 'warning') {
+    const periodLabel = range === 'month' ? 'bulan ini' : range === 'week' ? 'minggu ini' : 'periode ini';
+    const name = row.display_name || row.username;
+    const defaultText =
+      type === 'appreciation'
+        ? `Halo ${name}! 🌟 Terima kasih banyak atas dedikasi dan keaktifanmu sebagai ${row.division} ${periodLabel}!\n\n📊 Rekap performamu:\n• Hari Aktif: ${row.active_days} hari\n• General Chat: ${row.general_messages} pesan\n• Voice (Anti-AFK): ${formatVoice(row.voice_minutes)}\n\nPertahankan terus semangatnya ya, kontribusimu sangat berarti untuk komunitas!`
+        : `Halo ${name}, kami ingin menyampaikan pengingat evaluasi keaktifan ${periodLabel} (${row.division}).\n\n📊 Catatan sementara:\n• Hari Aktif: ${row.active_days} / ${effectiveTargetDays} hari\n• General Chat: ${row.general_messages} pesan\n• Voice: ${formatVoice(row.voice_minutes)}\n\nMohon tingkatkan kembali keaktifannya atau kabari pengurus jika sedang berhalangan/izin (LOA) ya. Terima kasih!`;
+
+    setFeedbackTarget({ staff: row, type });
+    setFeedbackMsg(defaultText);
+  }
+
+  async function handleSendFeedback(e: FormEvent) {
+    e.preventDefault();
+    if (!feedbackTarget || !feedbackMsg.trim()) return;
+    setFeedbackSending(true);
+    try {
+      const res = await apiFetch<{ dmSent: boolean; dmError: string | null }>(
+        `/api/staff-tracker/staff/${feedbackTarget.staff.discord_user_id}/feedback`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            type: feedbackTarget.type,
+            message: feedbackMsg,
+          }),
+        }
+      );
+      const label = feedbackTarget.type === 'appreciation' ? 'Apresiasi' : 'Teguran';
+      setBannerMsg(
+        res.dmSent
+          ? `✅ Pesan ${label} berhasil dikirim ke ${feedbackTarget.staff.display_name || feedbackTarget.staff.username}!`
+          : `⚠️ ${label} tercatat, tapi DM gagal (${res.dmError || 'DM tertutup'}).`
+      );
+      setTimeout(() => setBannerMsg(''), 4500);
+      setFeedbackTarget(null);
+      setFeedbackMsg('');
+    } finally {
+      setFeedbackSending(false);
+    }
+  }
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
@@ -397,6 +465,44 @@ export function StaffTrackerView({ onOpenChat }: Props) {
             </div>
           </div>
 
+          {/* Weekly / Monthly Recap Summary Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-[11px] text-slate-400">
+                Capai Target ({range === 'month' ? 'Bulanan' : range === 'week' ? 'Mingguan' : 'Total'})
+              </div>
+              <div className="text-xl font-bold text-emerald-400 mt-0.5">
+                {metTargetCount} / {activeNonLeave.length}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                Belum capai: {missedTargetCount} staff (target {effectiveTargetDays} hari)
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-[11px] text-slate-400">Total Chat General</div>
+              <div className="text-xl font-bold text-white mt-0.5">{totalGeneralChats}</div>
+              <div className="text-[10px] text-slate-500">Akumulasi seluruh staff</div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-[11px] text-slate-400">Total Voice Anti-AFK</div>
+              <div className="text-xl font-bold text-indigo-300 mt-0.5">
+                {formatVoice(totalVoiceMins)}
+              </div>
+              <div className="text-[10px] text-slate-500">Hanya voice aktif non-AFK</div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+              <div className="text-[11px] text-slate-400">🏆 Top Performer</div>
+              <div className="text-sm font-bold text-amber-300 mt-1 truncate">
+                {topPerformer ? topPerformer.display_name || topPerformer.username : '-'}
+              </div>
+              <div className="text-[10px] text-slate-500 truncate">
+                {topPerformer
+                  ? `${topPerformer.active_days}h • ${topPerformer.general_messages} chat • ${formatVoice(topPerformer.voice_minutes)}`
+                  : 'Belum ada data'}
+              </div>
+            </div>
+          </div>
+
           {/* Staff Table */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -492,7 +598,26 @@ export function StaffTrackerView({ onOpenChat }: Props) {
                         )}
                       </td>
                       <td className="p-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                          {s.active_days >= effectiveTargetDays ? (
+                            <button
+                              onClick={() => openFeedbackModal(s, 'appreciation')}
+                              title="Kirim DM Apresiasi (Target Tercapai)"
+                              className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Star className="w-3 h-3" /> Apresiasi
+                            </button>
+                          ) : (
+                            s.is_on_leave === 0 && (
+                              <button
+                                onClick={() => openFeedbackModal(s, 'warning')}
+                                title="Kirim DM Teguran (Belum Capai Target)"
+                                className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 flex items-center gap-1 cursor-pointer"
+                              >
+                                <AlertTriangle className="w-3 h-3" /> Tegur
+                              </button>
+                            )
+                          )}
                           <button
                             onClick={() => void openDetail(s)}
                             className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
@@ -506,7 +631,7 @@ export function StaffTrackerView({ onOpenChat }: Props) {
                             }}
                             className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 cursor-pointer"
                           >
-                            {s.is_on_leave ? 'Cabut Izin' : 'Set Izin'}
+                            {s.is_on_leave ? 'Cabut Izin' : 'Izin'}
                           </button>
                         </div>
                       </td>
@@ -517,6 +642,220 @@ export function StaffTrackerView({ onOpenChat }: Props) {
             </table>
           </div>
         </>
+      )}
+
+      {tab === 'logs' && (
+        <div className="space-y-6">
+          {/* Today's Staff Checklist */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+            <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-white">
+                  Checklist Keaktifan Staff Hari Ini ({todayDateWib || 'WIB'})
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  Target Chat General: <strong className="text-white">{dailyChatTarget} pesan/hari</strong> •
+                  Selesai Target:{' '}
+                  <strong className="text-emerald-400">
+                    {completedTodayCount} / {todayChecklist.length} Staff
+                  </strong>
+                </p>
+              </div>
+              <button
+                onClick={() => void loadLogs()}
+                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950/70 text-slate-400 uppercase text-[11px] border-b border-slate-800">
+                  <tr>
+                    <th className="p-3">Staff</th>
+                    <th className="p-3">Chat General</th>
+                    <th className="p-3">Sapa Member Baru</th>
+                    <th className="p-3">Voice Hari Ini</th>
+                    <th className="p-3">Mod / Tugas</th>
+                    <th className="p-3 text-right">Log</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {todayChecklist.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-slate-500">
+                        Belum ada staff terdaftar. Klik Sync Staff dulu di tab Performa.
+                      </td>
+                    </tr>
+                  )}
+                  {todayChecklist.map((c) => (
+                    <tr key={c.discord_user_id} className="hover:bg-slate-800/40">
+                      <td className="p-3">
+                        <div className="font-semibold text-white">
+                          {c.display_name || c.username}
+                          {c.is_on_leave === 1 && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                              Izin
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-indigo-300">{c.division}</div>
+                      </td>
+                      <td className="p-3">
+                        {(() => {
+                          const pct = Math.min(
+                            100,
+                            Math.round((c.general_messages / Math.max(1, dailyChatTarget)) * 100)
+                          );
+                          const done = c.general_messages >= dailyChatTarget;
+                          return (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                {done ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
+                                    ✅ Selesai ({c.general_messages}/{dailyChatTarget})
+                                  </span>
+                                ) : c.general_messages > 0 ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-medium">
+                                    ⏳ {c.general_messages}/{dailyChatTarget} ({pct}%)
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">
+                                    ❌ 0/{dailyChatTarget}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="w-28 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full transition-all ${
+                                    done
+                                      ? 'bg-emerald-500'
+                                      : c.general_messages > 0
+                                      ? 'bg-amber-500'
+                                      : 'bg-red-500/40'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </td>
+                      <td className="p-3">
+                        {c.greeted_today ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-medium">
+                            👋 {c.pr_new_member_greets}x sapa
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">➖ Belum</span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        {c.voiced_today ? (
+                          <span className="text-emerald-300 font-medium">
+                            🎙️ {formatVoice(c.voice_minutes)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">➖</span>
+                        )}
+                      </td>
+                      <td className="p-3 text-slate-300">
+                        {c.mod_actions > 0 || c.division_tasks > 0 ? (
+                          <span>
+                            Mod {c.mod_actions} • Tugas {c.division_tasks}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">-</span>
+                        )}
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          onClick={() => setLogUserFilter(c.discord_user_id)}
+                          className="text-[11px] px-2.5 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 cursor-pointer"
+                        >
+                          Lihat Log
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Activity Log Feed */}
+          <div className="p-4 sm:p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">Timeline Log Aktivitas Staff</h2>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  value={logUserFilter}
+                  onChange={(e) => setLogUserFilter(e.target.value)}
+                  className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                >
+                  <option value="all">Semua Staff</option>
+                  {staff.map((s) => (
+                    <option key={s.discord_user_id} value={s.discord_user_id}>
+                      {s.display_name || s.username}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={logTypeFilter}
+                  onChange={(e) => setLogTypeFilter(e.target.value)}
+                  className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                >
+                  <option value="all">Semua Aktivitas</option>
+                  <option value="general_chat">💬 General Chat</option>
+                  <option value="pr_greet">👋 Sapa Member Baru</option>
+                  <option value="pr_revival">🔥 PR Revival</option>
+                  <option value="mod_action">🛡️ Mod Action</option>
+                  <option value="division_task">📋 Tugas Divisi</option>
+                </select>
+              </div>
+            </div>
+
+            {activityLogs.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                Belum ada log aktivitas untuk filter ini.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+                {activityLogs.map((log) => {
+                  const meta = ACTIVITY_META[log.activity_type] || {
+                    label: log.activity_type,
+                    color: 'bg-slate-800 text-slate-300',
+                  };
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-col gap-1 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white">
+                            {log.display_name || log.username}
+                          </span>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${meta.color}`}>
+                            {meta.label}
+                          </span>
+                          {log.channel_name && (
+                            <span className="text-[11px] text-slate-400">#{log.channel_name}</span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-500">
+                          {new Date(log.created_at + 'Z').toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      <p className="text-slate-300 break-words">{log.summary}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {tab === 'logs' && (
@@ -1078,6 +1417,61 @@ export function StaffTrackerView({ onOpenChat }: Props) {
               </table>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Quick Appreciation / Warning Modal */}
+      {feedbackTarget && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSendFeedback}
+            className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-white text-sm">
+                {feedbackTarget.type === 'appreciation'
+                  ? `🌟 Kirim Apresiasi ke ${feedbackTarget.staff.display_name || feedbackTarget.staff.username}`
+                  : `⚠️ Kirim Teguran ke ${feedbackTarget.staff.display_name || feedbackTarget.staff.username}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setFeedbackTarget(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+
+            <textarea
+              rows={7}
+              required
+              value={feedbackMsg}
+              onChange={(e) => setFeedbackMsg(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white focus:outline-none focus:border-indigo-500"
+            />
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setFeedbackTarget(null)}
+                className="px-3 py-2 text-xs text-slate-300 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={feedbackSending}
+                className={`px-4 py-2 rounded-lg text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                  feedbackTarget.type === 'appreciation'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-amber-600 hover:bg-amber-500'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5" />
+                {feedbackSending ? 'Mengirim...' : 'Kirim via DM Bot'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

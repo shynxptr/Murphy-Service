@@ -214,6 +214,87 @@ staffTrackerRouter.post('/alerts/:alertId/dismiss', (req, res) => {
   res.json({ ok: true });
 });
 
+// 1-Click Appreciation or Warning DM from Weekly/Monthly Recap
+staffTrackerRouter.post('/staff/:userId/feedback', async (req: AuthenticatedRequest, res) => {
+  const userId = String(req.params.userId || '').trim();
+  const { type, message } = req.body as {
+    type?: 'appreciation' | 'warning';
+    message?: string;
+  };
+  if ((type !== 'appreciation' && type !== 'warning') || !message?.trim()) {
+    res.status(400).json({ error: 'Tipe feedback dan isi pesan wajib diisi.' });
+    return;
+  }
+
+  const profile = getStaffProfile(userId);
+  const displayName = profile?.display_name || profile?.username || userId;
+  const username = profile?.username || userId;
+
+  const conv = upsertConversation({
+    discordUserId: userId,
+    discordUsername: username,
+    type: 'member',
+    category: type === 'appreciation' ? 'reward' : 'warning',
+  });
+
+  const embed = new EmbedBuilder()
+    .setTitle(
+      type === 'appreciation'
+        ? '🌟 Apresiasi Kinerja Staff — Terima Kasih!'
+        : '⚠️ Evaluasi & Teguran Keaktifan Staff'
+    )
+    .setColor(type === 'appreciation' ? 0x10b981 : 0xf59e0b)
+    .setDescription(message.trim())
+    .setFooter({ text: 'Pesan resmi • Pengurus Server' })
+    .setTimestamp();
+
+  let dmSent = false;
+  let dmError: string | null = null;
+  try {
+    const sent = await sendMessageToDiscord({
+      conversation: conv,
+      content: '',
+      embed,
+    });
+    dmSent = true;
+    const savedMsg = addMessage({
+      conversationId: conv.id,
+      senderType: 'admin',
+      senderName: req.user!.name,
+      adminUsername: req.user!.username,
+      content: `[${type === 'appreciation' ? '🌟 APRESIASI STAFF' : '⚠️ TEGURAN STAFF'}]\n${message.trim()}`,
+      discordMessageId: sent.discordMessageId,
+      deliveryChannel: sent.deliveryChannel,
+    });
+    emitNewMessage(getConversationById(conv.id) || conv, savedMsg);
+  } catch (err: unknown) {
+    dmError = err instanceof Error ? err.message : 'Gagal mengirim DM';
+  }
+
+  if (type === 'warning') {
+    createWarning({
+      target_discord_id: userId,
+      target_username: username,
+      target_type: 'member',
+      level: 1,
+      reason: `Teguran evaluasi rekap staff: ${message.trim().slice(0, 150)}`,
+      issued_by: req.user!.name,
+    });
+    markStaffWarned(userId);
+  }
+
+  logAudit({
+    admin_username: req.user!.username,
+    admin_name: req.user!.name,
+    admin_role: req.user!.role,
+    action: type === 'appreciation' ? 'staff_appreciation' : 'staff_warning',
+    target: displayName,
+    details: `DM: ${dmSent ? 'Terkirim' : 'Gagal'} — ${message.trim().slice(0, 100)}`,
+  });
+
+  res.json({ ok: true, dmSent, dmError });
+});
+
 staffTrackerRouter.get('/export/csv', (req, res) => {
   const range = req.query.range ? String(req.query.range) : 'week';
   const since = resolveSinceDate(range);
