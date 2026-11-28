@@ -486,25 +486,45 @@ export function StaffTrackerView({ onOpenChat }: Props) {
             </label>
           </div>
 
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
-              <label className="text-xs text-slate-400 block mb-1">Role Seasonal Staff *</label>
-              <select
-                value={settings.seasonalStaffRoleId}
-                onChange={(e) =>
-                  setSettings({ ...settings, seasonalStaffRoleId: e.target.value })
-                }
-                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
-              >
-                <option value="">— Pilih Role —</option>
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>
+          {/* Multi-select Seasonal Staff Roles */}
+          <div>
+            <label className="text-xs text-slate-400 block mb-1.5">
+              Role Seasonal Staff yang Diawasi — bisa pilih lebih dari 1 ({settings.seasonalStaffRoleIds.length} dipilih)
+            </label>
+            <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1.5 p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+              {roles.length === 0 && (
+                <span className="text-xs text-slate-500">Daftar role belum termuat (pastikan bot online).</span>
+              )}
+              {roles.map((r) => {
+                const active = settings.seasonalStaffRoleIds.includes(r.id);
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        seasonalStaffRoleIds: toggleIdInList(settings.seasonalStaffRoleIds, r.id),
+                      })
+                    }
+                    className={`text-xs px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white font-medium'
+                        : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: r.color !== '#000000' ? r.color : '#94a3b8' }}
+                    />
                     @{r.name}
-                  </option>
-                ))}
-              </select>
+                  </button>
+                );
+              })}
             </div>
+          </div>
 
+          <div className="grid sm:grid-cols-3 gap-3">
             <div>
               <label className="text-xs text-slate-400 block mb-1">Role Divisi PR</label>
               <select
@@ -836,3 +856,4 @@ export function StaffTrackerView({ onOpenChat }: Props) {
     </div>
   );
 }
+

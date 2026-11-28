@@ -330,6 +330,7 @@ export interface DivisionArchiveMapping {
 export interface StaffTrackerSettings {
   enabled: boolean;
   seasonalStaffRoleId: string;
+  seasonalStaffRoleIds: string[];
   prRoleId: string;
   modRoleId: string;
   generalCategoryIds: string[];

@@ -1839,6 +1839,7 @@ export function updateTournamentRegistrationStatus(
 const defaultStaffTrackerSettings: StaffTrackerSettings = {
   enabled: true,
   seasonalStaffRoleId: '',
+  seasonalStaffRoleIds: [],
   prRoleId: '',
   modRoleId: '',
   generalCategoryIds: [],
@@ -1858,7 +1859,14 @@ export function getStaffTrackerSettings(): StaffTrackerSettings {
     .get('staff_tracker') as { value: string } | undefined;
   if (!row) return defaultStaffTrackerSettings;
   try {
-    return { ...defaultStaffTrackerSettings, ...JSON.parse(row.value) };
+    const parsed = { ...defaultStaffTrackerSettings, ...JSON.parse(row.value) } as StaffTrackerSettings;
+    if (!Array.isArray(parsed.seasonalStaffRoleIds)) {
+      parsed.seasonalStaffRoleIds = [];
+    }
+    if (parsed.seasonalStaffRoleIds.length === 0 && parsed.seasonalStaffRoleId) {
+      parsed.seasonalStaffRoleIds = [parsed.seasonalStaffRoleId];
+    }
+    return parsed;
   } catch {
     return defaultStaffTrackerSettings;
   }
@@ -1868,12 +1876,18 @@ export function saveStaffTrackerSettings(
   updates: Partial<StaffTrackerSettings>
 ): StaffTrackerSettings {
   const current = getStaffTrackerSettings();
+  const nextRoleIds = Array.isArray(updates.seasonalStaffRoleIds)
+    ? updates.seasonalStaffRoleIds.map(String).filter(Boolean)
+    : updates.seasonalStaffRoleId !== undefined
+    ? updates.seasonalStaffRoleId.trim()
+      ? [updates.seasonalStaffRoleId.trim()]
+      : []
+    : current.seasonalStaffRoleIds;
+
   const next: StaffTrackerSettings = {
     enabled: updates.enabled !== undefined ? Boolean(updates.enabled) : current.enabled,
-    seasonalStaffRoleId:
-      updates.seasonalStaffRoleId !== undefined
-        ? String(updates.seasonalStaffRoleId).trim()
-        : current.seasonalStaffRoleId,
+    seasonalStaffRoleId: nextRoleIds[0] || '',
+    seasonalStaffRoleIds: nextRoleIds,
     prRoleId:
       updates.prRoleId !== undefined ? String(updates.prRoleId).trim() : current.prRoleId,
     modRoleId:

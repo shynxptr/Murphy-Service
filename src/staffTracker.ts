@@ -74,6 +74,7 @@ function detectDivision(member: GuildMember, cfg: StaffTrackerSettings): string 
 
 function isSeasonalStaffMember(member: GuildMember | null | undefined, cfg: StaffTrackerSettings): boolean {
   if (!member || member.user.bot) return false;
+  if (cfg.seasonalStaffRoleIds.some((rid) => member.roles.cache.has(rid))) return true;
   if (cfg.seasonalStaffRoleId && member.roles.cache.has(cfg.seasonalStaffRoleId)) return true;
   if (cfg.prRoleId && member.roles.cache.has(cfg.prRoleId)) return true;
   if (cfg.modRoleId && member.roles.cache.has(cfg.modRoleId)) return true;
@@ -513,3 +514,4 @@ export async function listGuildRolesAndChannels(client: Client) {
     return { roles: [], channels: [], categories: [] };
   }
 }
+
