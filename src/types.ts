@@ -319,6 +319,7 @@ export interface StaffTrackerSettings {
   modLogChannelId: string;
   divisionArchiveChannels: DivisionArchiveMapping[];
   weeklyTargetDays: number;
+  dailyChatTarget: number;
 }
 
 export interface StaffProfile {

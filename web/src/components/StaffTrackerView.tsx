@@ -215,6 +215,10 @@ export function StaffTrackerView({ onOpenChat }: Props) {
   }
 
   const targetDays = settings?.weeklyTargetDays || 4;
+  const dailyChatTarget = settings?.dailyChatTarget || 100;
+  const completedTodayCount = todayChecklist.filter(
+    (c) => c.general_messages >= dailyChatTarget
+  ).length;
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
@@ -525,7 +529,11 @@ export function StaffTrackerView({ onOpenChat }: Props) {
                   Checklist Keaktifan Staff Hari Ini ({todayDateWib || 'WIB'})
                 </h2>
                 <p className="text-[11px] text-slate-400">
-                  Cek cepat siapa yang sudah chat di General, sudah menyapa member baru, dan masuk Voice hari ini.
+                  Target Chat General: <strong className="text-white">{dailyChatTarget} pesan/hari</strong> •
+                  Selesai Target:{' '}
+                  <strong className="text-emerald-400">
+                    {completedTodayCount} / {todayChecklist.length} Staff
+                  </strong>
                 </p>
               </div>
               <button
@@ -570,15 +578,44 @@ export function StaffTrackerView({ onOpenChat }: Props) {
                         <div className="text-[10px] text-indigo-300">{c.division}</div>
                       </td>
                       <td className="p-3">
-                        {c.chatted_today ? (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-medium">
-                            ✅ {c.general_messages} chat
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">
-                            ❌ Belum
-                          </span>
-                        )}
+                        {(() => {
+                          const pct = Math.min(
+                            100,
+                            Math.round((c.general_messages / Math.max(1, dailyChatTarget)) * 100)
+                          );
+                          const done = c.general_messages >= dailyChatTarget;
+                          return (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                {done ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
+                                    ✅ Selesai ({c.general_messages}/{dailyChatTarget})
+                                  </span>
+                                ) : c.general_messages > 0 ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-medium">
+                                    ⏳ {c.general_messages}/{dailyChatTarget} ({pct}%)
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">
+                                    ❌ 0/{dailyChatTarget}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="w-28 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full transition-all ${
+                                    done
+                                      ? 'bg-emerald-500'
+                                      : c.general_messages > 0
+                                      ? 'bg-amber-500'
+                                      : 'bg-red-500/40'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="p-3">
                         {c.greeted_today ? (
@@ -751,7 +788,7 @@ export function StaffTrackerView({ onOpenChat }: Props) {
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-3 gap-3">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="text-xs text-slate-400 block mb-1">Role Divisi PR</label>
               <select
@@ -793,6 +830,22 @@ export function StaffTrackerView({ onOpenChat }: Props) {
                 value={settings.weeklyTargetDays}
                 onChange={(e) =>
                   setSettings({ ...settings, weeklyTargetDays: Number(e.target.value) })
+                }
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">
+                Target Chat General / Hari
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                value={settings.dailyChatTarget}
+                onChange={(e) =>
+                  setSettings({ ...settings, dailyChatTarget: Number(e.target.value) })
                 }
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
               />

@@ -1869,6 +1869,7 @@ const defaultStaffTrackerSettings: StaffTrackerSettings = {
     { division: 'Staff Girls', roleId: '', channelId: '' },
   ],
   weeklyTargetDays: 4,
+  dailyChatTarget: 100,
 };
 
 export function getStaffTrackerSettings(): StaffTrackerSettings {
@@ -1930,6 +1931,9 @@ export function saveStaffTrackerSettings(
     weeklyTargetDays: Number.isFinite(Number(updates.weeklyTargetDays))
       ? Math.max(1, Math.min(7, Number(updates.weeklyTargetDays)))
       : current.weeklyTargetDays,
+    dailyChatTarget: Number.isFinite(Number(updates.dailyChatTarget))
+      ? Math.max(1, Math.min(5000, Number(updates.dailyChatTarget)))
+      : current.dailyChatTarget,
   };
   db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
