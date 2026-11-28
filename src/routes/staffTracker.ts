@@ -1,0 +1,234 @@
+import { Router } from 'express';
+import { EmbedBuilder } from 'discord.js';
+import { requireAuth, requireRole, type AuthenticatedRequest } from '../auth.js';
+import { discordClient, sendMessageToDiscord } from '../bot.js';
+import {
+  addMessage,
+  createWarning,
+  dismissStaffAlert,
+  getAggregatedStaffStats,
+  getConversationById,
+  getStaffAlertById,
+  getStaffDailyHistory,
+  getStaffProfile,
+  getStaffTrackerSettings,
+  listActiveStaffAlerts,
+  logAudit,
+  markStaffAlertWarned,
+  markStaffWarned,
+  saveStaffTrackerSettings,
+  setStaffLeaveStatus,
+  upsertConversation,
+} from '../db.js';
+import { emitNewMessage } from '../realtime.js';
+import {
+  getWibStartOfMonthDateString,
+  getWibStartOfWeekDateString,
+  listGuildRolesAndChannels,
+  runGhostingCheck,
+  syncSeasonalStaffFromGuild,
+} from '../staffTracker.js';
+import type { StaffTrackerSettings } from '../types.js';
+
+export const staffTrackerRouter = Router();
+// Secret Owner Panel: strictly restricted to superadmin (ketua)
+staffTrackerRouter.use(requireAuth, requireRole('superadmin'));
+
+function resolveSinceDate(range: string | undefined): string | null {
+  if (range === 'month') return getWibStartOfMonthDateString();
+  if (range === 'all') return null;
+  return getWibStartOfWeekDateString(); // default: current week (Mon-Sun WIB)
+}
+
+staffTrackerRouter.get('/dashboard', async (req, res) => {
+  const range = req.query.range ? String(req.query.range) : 'week';
+  const since = resolveSinceDate(range);
+  const staff = getAggregatedStaffStats(since);
+  const alerts = listActiveStaffAlerts();
+  const settings = getStaffTrackerSettings();
+  const guildMeta = await listGuildRolesAndChannels(discordClient);
+
+  res.json({
+    range,
+    since,
+    staff,
+    alerts,
+    settings,
+    ...guildMeta,
+  });
+});
+
+staffTrackerRouter.get('/staff/:userId', (req, res) => {
+  const userId = String(req.params.userId || '').trim();
+  const profile = getStaffProfile(userId);
+  if (!profile) {
+    res.status(404).json({ error: 'Data staff tidak ditemukan.' });
+    return;
+  }
+  const history = getStaffDailyHistory(userId, 30);
+  res.json({ profile, history });
+});
+
+staffTrackerRouter.put('/settings', (req: AuthenticatedRequest, res) => {
+  const body = req.body as Partial<StaffTrackerSettings>;
+  const settings = saveStaffTrackerSettings(body);
+  logAudit({
+    admin_username: req.user!.username,
+    admin_name: req.user!.name,
+    admin_role: req.user!.role,
+    action: 'settings_update',
+    target: 'Silent Staff Tracker',
+    details: `Aktif: ${settings.enabled}, Target: ${settings.weeklyTargetDays} hari/minggu`,
+  });
+  res.json({ settings });
+});
+
+staffTrackerRouter.post('/sync', async (_req, res) => {
+  const synced = await syncSeasonalStaffFromGuild(discordClient);
+  res.json({ synced });
+});
+
+staffTrackerRouter.post('/run-check', (_req, res) => {
+  const result = runGhostingCheck();
+  res.json({ result, alerts: listActiveStaffAlerts() });
+});
+
+staffTrackerRouter.patch('/staff/:userId/leave', (req: AuthenticatedRequest, res) => {
+  const userId = String(req.params.userId || '').trim();
+  const { is_on_leave, leave_note = '' } = req.body as {
+    is_on_leave?: boolean;
+    leave_note?: string;
+  };
+  const updated = setStaffLeaveStatus(userId, Boolean(is_on_leave), String(leave_note || ''));
+  if (!updated) {
+    res.status(404).json({ error: 'Staff tidak ditemukan.' });
+    return;
+  }
+  logAudit({
+    admin_username: req.user!.username,
+    admin_name: req.user!.name,
+    admin_role: req.user!.role,
+    action: 'staff_leave_toggle',
+    target: updated.display_name || updated.username,
+    details: `${updated.is_on_leave ? 'Set Izin/LOA' : 'Aktifkan kembali'}${updated.leave_note ? `: ${updated.leave_note}` : ''}`,
+  });
+  res.json({ profile: updated });
+});
+
+// 1-Click Send Inactivity Warning DM to a Ghosting Staff
+staffTrackerRouter.post('/alerts/:alertId/warn', async (req: AuthenticatedRequest, res) => {
+  const alertId = Number(req.params.alertId);
+  const alert = getStaffAlertById(alertId);
+  if (!alert) {
+    res.status(404).json({ error: 'Alert tidak ditemukan.' });
+    return;
+  }
+
+  const customMessage = req.body.message ? String(req.body.message).trim() : '';
+  const defaultMsg =
+    alert.alert_level === 'red'
+      ? `Halo ${alert.display_name || alert.username}, kami dari Tim Pengurus ingin mengonfirmasi keaktifan kamu sebagai Seasonal Staff. Tercatat kamu sudah pasif selama **${alert.inactive_days} hari** tanpa keterangan izin.\n\nMohon segera berikan konfirmasi atau kabar jika sedang berhalangan agar tidak masuk evaluasi demote. Terima kasih!`
+      : `Halo ${alert.display_name || alert.username}! Sekadar pengingat ramah terkait keaktifan Seasonal Staff (target 4–5 hari/minggu). Tercatat kamu belum aktif selama **${alert.inactive_days} hari** terakhir.\n\nJika sedang sibuk atau perlu izin (LOA), silakan balas pesan ini untuk mengabari ya!`;
+
+  const finalMsg = customMessage || defaultMsg;
+
+  const conv = upsertConversation({
+    discordUserId: alert.discord_user_id,
+    discordUsername: alert.username || alert.display_name,
+    type: 'member',
+    category: 'warning',
+  });
+
+  const embed = new EmbedBuilder()
+    .setTitle(
+      alert.alert_level === 'red'
+        ? '🔴 Peringatan Evaluasi Keaktifan Staff'
+        : '🟡 Pengingat Keaktifan Seasonal Staff'
+    )
+    .setColor(alert.alert_level === 'red' ? 0xef4444 : 0xf59e0b)
+    .setDescription(finalMsg)
+    .setFooter({ text: 'Pesan resmi otomatis • Pengurus Server' })
+    .setTimestamp();
+
+  let dmSent = false;
+  let dmError: string | null = null;
+  try {
+    const sent = await sendMessageToDiscord({
+      conversation: conv,
+      content: '',
+      embed,
+    });
+    dmSent = true;
+    const msg = addMessage({
+      conversationId: conv.id,
+      senderType: 'admin',
+      senderName: req.user!.name,
+      adminUsername: req.user!.username,
+      content: `[🕵️ STAFF INACTIVITY WARNING • ${alert.inactive_days} hari pasif]\n${finalMsg}`,
+      discordMessageId: sent.discordMessageId,
+      deliveryChannel: sent.deliveryChannel,
+    });
+    emitNewMessage(getConversationById(conv.id) || conv, msg);
+  } catch (err: unknown) {
+    dmError = err instanceof Error ? err.message : 'Gagal mengirim DM';
+  }
+
+  createWarning({
+    target_discord_id: alert.discord_user_id,
+    target_username: alert.username || alert.display_name,
+    target_type: 'member',
+    level: alert.alert_level === 'red' ? 2 : 1,
+    reason: `Staff pasif ${alert.inactive_days} hari tanpa izin (Silent Staff Tracker)`,
+    issued_by: req.user!.name,
+  });
+
+  markStaffAlertWarned(alertId);
+  markStaffWarned(alert.discord_user_id);
+
+  logAudit({
+    admin_username: req.user!.username,
+    admin_name: req.user!.name,
+    admin_role: req.user!.role,
+    action: 'staff_inactivity_warn',
+    target: alert.display_name || alert.username,
+    details: `Pasif ${alert.inactive_days} hari (Level: ${alert.alert_level}, DM: ${dmSent})`,
+  });
+
+  res.json({ ok: true, dmSent, dmError });
+});
+
+staffTrackerRouter.post('/alerts/:alertId/dismiss', (req, res) => {
+  dismissStaffAlert(Number(req.params.alertId));
+  res.json({ ok: true });
+});
+
+staffTrackerRouter.get('/export/csv', (req, res) => {
+  const range = req.query.range ? String(req.query.range) : 'week';
+  const since = resolveSinceDate(range);
+  const rows = getAggregatedStaffStats(since);
+  const header =
+    'DiscordID,Username,DisplayName,Division,OnLeave,InactiveDays,ActiveDays,GeneralChat,VoiceMinutes,PRGreets,PRRevivals,ModTimeouts,ModKicks,ModBans,ModLogs,DivisionTasks';
+  const lines = rows.map((r) =>
+    [
+      r.discord_user_id,
+      `"${r.username.replace(/"/g, '""')}"`,
+      `"${r.display_name.replace(/"/g, '""')}"`,
+      `"${r.division.replace(/"/g, '""')}"`,
+      r.is_on_leave ? 'Izin' : 'Aktif',
+      r.inactive_days,
+      r.active_days,
+      r.general_messages,
+      r.voice_minutes,
+      r.pr_new_member_greets,
+      r.pr_revivals,
+      r.mod_timeouts,
+      r.mod_kicks,
+      r.mod_bans,
+      r.mod_logs,
+      r.division_tasks,
+    ].join(',')
+  );
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="murphy-staff-tracker-${range}.csv"`);
+  res.send([header, ...lines].join('\n'));
+});

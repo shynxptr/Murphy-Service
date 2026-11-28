@@ -26,6 +26,10 @@ import type {
   Partner,
   QuickContact,
   QuickContactGroup,
+  StaffAlert,
+  StaffDailyStat,
+  StaffProfile,
+  StaffTrackerSettings,
   Survey,
   SurveyResponse,
   Tournament,
@@ -289,6 +293,53 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_anon_user_status ON anon_sessions(discord_user_id, status);
   CREATE INDEX IF NOT EXISTS idx_trn_reg_tid ON tournament_registrations(tournament_id);
+
+  CREATE TABLE IF NOT EXISTS staff_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    discord_user_id TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    avatar TEXT,
+    division TEXT NOT NULL DEFAULT 'Seasonal Staff',
+    is_on_leave INTEGER NOT NULL DEFAULT 0,
+    leave_note TEXT NOT NULL DEFAULT '',
+    last_active_at TEXT,
+    last_warned_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS staff_daily_stats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    discord_user_id TEXT NOT NULL,
+    date_wib TEXT NOT NULL,
+    general_messages INTEGER NOT NULL DEFAULT 0,
+    voice_minutes INTEGER NOT NULL DEFAULT 0,
+    pr_new_member_greets INTEGER NOT NULL DEFAULT 0,
+    pr_revivals INTEGER NOT NULL DEFAULT 0,
+    mod_timeouts INTEGER NOT NULL DEFAULT 0,
+    mod_kicks INTEGER NOT NULL DEFAULT 0,
+    mod_bans INTEGER NOT NULL DEFAULT 0,
+    mod_logs INTEGER NOT NULL DEFAULT 0,
+    division_tasks INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(discord_user_id, date_wib)
+  );
+
+  CREATE TABLE IF NOT EXISTS staff_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    discord_user_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    alert_level TEXT NOT NULL DEFAULT 'yellow',
+    inactive_days INTEGER NOT NULL DEFAULT 0,
+    date_wib TEXT NOT NULL,
+    warning_sent INTEGER NOT NULL DEFAULT 0,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(discord_user_id, date_wib)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_staff_daily_uid ON staff_daily_stats(discord_user_id, date_wib);
   CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
   CREATE INDEX IF NOT EXISTS idx_warnings_target ON warnings(target_discord_id);
   CREATE INDEX IF NOT EXISTS idx_partners_pic ON partners(pic_discord_id);
@@ -1781,4 +1832,297 @@ export function updateTournamentRegistrationStatus(
     'UPDATE tournament_registrations SET status = ?, reviewed_by = ?, reject_reason = ? WHERE id = ?'
   ).run(status, reviewedBy, rejectReason, regId);
   return getTournamentRegistrationById(regId);
+}
+
+// ---- Silent Staff Tracker (Murphy) ----
+
+const defaultStaffTrackerSettings: StaffTrackerSettings = {
+  enabled: true,
+  seasonalStaffRoleId: '',
+  prRoleId: '',
+  modRoleId: '',
+  generalCategoryIds: [],
+  generalChannelIds: [],
+  modLogChannelId: '',
+  divisionArchiveChannels: [
+    { division: 'Event & Host', roleId: '', channelId: '' },
+    { division: 'Creative', roleId: '', channelId: '' },
+    { division: 'Staff Girls', roleId: '', channelId: '' },
+  ],
+  weeklyTargetDays: 4,
+};
+
+export function getStaffTrackerSettings(): StaffTrackerSettings {
+  const row = db
+    .prepare('SELECT value FROM settings WHERE key = ?')
+    .get('staff_tracker') as { value: string } | undefined;
+  if (!row) return defaultStaffTrackerSettings;
+  try {
+    return { ...defaultStaffTrackerSettings, ...JSON.parse(row.value) };
+  } catch {
+    return defaultStaffTrackerSettings;
+  }
+}
+
+export function saveStaffTrackerSettings(
+  updates: Partial<StaffTrackerSettings>
+): StaffTrackerSettings {
+  const current = getStaffTrackerSettings();
+  const next: StaffTrackerSettings = {
+    enabled: updates.enabled !== undefined ? Boolean(updates.enabled) : current.enabled,
+    seasonalStaffRoleId:
+      updates.seasonalStaffRoleId !== undefined
+        ? String(updates.seasonalStaffRoleId).trim()
+        : current.seasonalStaffRoleId,
+    prRoleId:
+      updates.prRoleId !== undefined ? String(updates.prRoleId).trim() : current.prRoleId,
+    modRoleId:
+      updates.modRoleId !== undefined ? String(updates.modRoleId).trim() : current.modRoleId,
+    generalCategoryIds: Array.isArray(updates.generalCategoryIds)
+      ? updates.generalCategoryIds.map(String).filter(Boolean)
+      : current.generalCategoryIds,
+    generalChannelIds: Array.isArray(updates.generalChannelIds)
+      ? updates.generalChannelIds.map(String).filter(Boolean)
+      : current.generalChannelIds,
+    modLogChannelId:
+      updates.modLogChannelId !== undefined
+        ? String(updates.modLogChannelId).trim()
+        : current.modLogChannelId,
+    divisionArchiveChannels: Array.isArray(updates.divisionArchiveChannels)
+      ? updates.divisionArchiveChannels.map((d) => ({
+          division: String(d.division || '').trim(),
+          roleId: String(d.roleId || '').trim(),
+          channelId: String(d.channelId || '').trim(),
+        }))
+      : current.divisionArchiveChannels,
+    weeklyTargetDays: Number.isFinite(Number(updates.weeklyTargetDays))
+      ? Math.max(1, Math.min(7, Number(updates.weeklyTargetDays)))
+      : current.weeklyTargetDays,
+  };
+  db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run('staff_tracker', JSON.stringify(next));
+  return next;
+}
+
+export function upsertStaffProfile(data: {
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  avatar?: string | null;
+  division?: string;
+  touchActive?: boolean;
+}): StaffProfile {
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO staff_profiles (discord_user_id, username, display_name, avatar, division, last_active_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(discord_user_id) DO UPDATE SET
+       username = excluded.username,
+       display_name = excluded.display_name,
+       avatar = COALESCE(excluded.avatar, staff_profiles.avatar),
+       division = CASE WHEN excluded.division != '' THEN excluded.division ELSE staff_profiles.division END,
+       last_active_at = CASE WHEN ? = 1 THEN ? ELSE staff_profiles.last_active_at END,
+       updated_at = datetime('now')`
+  ).run(
+    data.discord_user_id,
+    data.username,
+    data.display_name,
+    data.avatar ?? null,
+    data.division || 'Seasonal Staff',
+    data.touchActive ? nowIso : null,
+    data.touchActive ? 1 : 0,
+    nowIso
+  );
+
+  return db
+    .prepare('SELECT * FROM staff_profiles WHERE discord_user_id = ?')
+    .get(data.discord_user_id) as unknown as StaffProfile;
+}
+
+export function listStaffProfiles(): StaffProfile[] {
+  return db
+    .prepare('SELECT * FROM staff_profiles ORDER BY is_on_leave ASC, display_name ASC')
+    .all() as unknown as StaffProfile[];
+}
+
+export function getStaffProfile(discordUserId: string): StaffProfile | undefined {
+  return db
+    .prepare('SELECT * FROM staff_profiles WHERE discord_user_id = ?')
+    .get(discordUserId) as unknown as StaffProfile | undefined;
+}
+
+export function setStaffLeaveStatus(
+  discordUserId: string,
+  isOnLeave: boolean,
+  leaveNote: string
+): StaffProfile | undefined {
+  db.prepare(
+    "UPDATE staff_profiles SET is_on_leave = ?, leave_note = ?, updated_at = datetime('now') WHERE discord_user_id = ?"
+  ).run(isOnLeave ? 1 : 0, leaveNote.trim(), discordUserId);
+  return getStaffProfile(discordUserId);
+}
+
+export function markStaffWarned(discordUserId: string): void {
+  db.prepare(
+    "UPDATE staff_profiles SET last_warned_at = ?, updated_at = datetime('now') WHERE discord_user_id = ?"
+  ).run(new Date().toISOString(), discordUserId);
+}
+
+export type StaffDailyMetricField =
+  | 'general_messages'
+  | 'voice_minutes'
+  | 'pr_new_member_greets'
+  | 'pr_revivals'
+  | 'mod_timeouts'
+  | 'mod_kicks'
+  | 'mod_bans'
+  | 'mod_logs'
+  | 'division_tasks';
+
+export function incrementStaffDailyMetric(
+  discordUserId: string,
+  dateWib: string,
+  field: StaffDailyMetricField,
+  amount = 1
+): void {
+  db.prepare(
+    `INSERT INTO staff_daily_stats (discord_user_id, date_wib, ${field})
+     VALUES (?, ?, ?)
+     ON CONFLICT(discord_user_id, date_wib) DO UPDATE SET
+       ${field} = staff_daily_stats.${field} + excluded.${field}`
+  ).run(discordUserId, dateWib, amount);
+}
+
+export function getStaffDailyHistory(discordUserId: string, days = 30): StaffDailyStat[] {
+  return db
+    .prepare(
+      'SELECT * FROM staff_daily_stats WHERE discord_user_id = ? ORDER BY date_wib DESC LIMIT ?'
+    )
+    .all(discordUserId, days) as unknown as StaffDailyStat[];
+}
+
+export function getAggregatedStaffStats(sinceDateWib: string | null) {
+  const profiles = listStaffProfiles();
+  const stmt = sinceDateWib
+    ? db.prepare(
+        `SELECT
+           discord_user_id,
+           COUNT(DISTINCT CASE WHEN (general_messages > 0 OR voice_minutes > 0 OR division_tasks > 0 OR mod_timeouts > 0 OR mod_kicks > 0 OR mod_bans > 0 OR mod_logs > 0) THEN date_wib END) as active_days,
+           COALESCE(SUM(general_messages), 0) as general_messages,
+           COALESCE(SUM(voice_minutes), 0) as voice_minutes,
+           COALESCE(SUM(pr_new_member_greets), 0) as pr_new_member_greets,
+           COALESCE(SUM(pr_revivals), 0) as pr_revivals,
+           COALESCE(SUM(mod_timeouts), 0) as mod_timeouts,
+           COALESCE(SUM(mod_kicks), 0) as mod_kicks,
+           COALESCE(SUM(mod_bans), 0) as mod_bans,
+           COALESCE(SUM(mod_logs), 0) as mod_logs,
+           COALESCE(SUM(division_tasks), 0) as division_tasks
+         FROM staff_daily_stats
+         WHERE date_wib >= ?
+         GROUP BY discord_user_id`
+      )
+    : db.prepare(
+        `SELECT
+           discord_user_id,
+           COUNT(DISTINCT CASE WHEN (general_messages > 0 OR voice_minutes > 0 OR division_tasks > 0 OR mod_timeouts > 0 OR mod_kicks > 0 OR mod_bans > 0 OR mod_logs > 0) THEN date_wib END) as active_days,
+           COALESCE(SUM(general_messages), 0) as general_messages,
+           COALESCE(SUM(voice_minutes), 0) as voice_minutes,
+           COALESCE(SUM(pr_new_member_greets), 0) as pr_new_member_greets,
+           COALESCE(SUM(pr_revivals), 0) as pr_revivals,
+           COALESCE(SUM(mod_timeouts), 0) as mod_timeouts,
+           COALESCE(SUM(mod_kicks), 0) as mod_kicks,
+           COALESCE(SUM(mod_bans), 0) as mod_bans,
+           COALESCE(SUM(mod_logs), 0) as mod_logs,
+           COALESCE(SUM(division_tasks), 0) as division_tasks
+         FROM staff_daily_stats
+         GROUP BY discord_user_id`
+      );
+
+  const statRows = (sinceDateWib ? stmt.all(sinceDateWib) : stmt.all()) as unknown as Array<
+    Record<string, unknown>
+  >;
+  const byUid = new Map<string, Record<string, unknown>>();
+  for (const r of statRows) {
+    byUid.set(String(r.discord_user_id), r);
+  }
+
+  const nowMs = Date.now();
+  return profiles.map((p) => {
+    const s = byUid.get(p.discord_user_id);
+    const refMs = p.last_active_at
+      ? new Date(p.last_active_at).getTime()
+      : new Date(p.created_at + 'Z').getTime();
+    const inactiveDays = Math.max(0, Math.floor((nowMs - refMs) / (24 * 60 * 60 * 1000)));
+
+    return {
+      ...p,
+      inactive_days: inactiveDays,
+      active_days: Number(s?.active_days || 0),
+      general_messages: Number(s?.general_messages || 0),
+      voice_minutes: Number(s?.voice_minutes || 0),
+      pr_new_member_greets: Number(s?.pr_new_member_greets || 0),
+      pr_revivals: Number(s?.pr_revivals || 0),
+      mod_timeouts: Number(s?.mod_timeouts || 0),
+      mod_kicks: Number(s?.mod_kicks || 0),
+      mod_bans: Number(s?.mod_bans || 0),
+      mod_logs: Number(s?.mod_logs || 0),
+      division_tasks: Number(s?.division_tasks || 0),
+    };
+  });
+}
+
+export function upsertStaffAlert(data: {
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  alert_level: 'yellow' | 'red';
+  inactive_days: number;
+  date_wib: string;
+}): StaffAlert {
+  db.prepare(
+    `INSERT INTO staff_alerts (discord_user_id, username, display_name, alert_level, inactive_days, date_wib)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(discord_user_id, date_wib) DO UPDATE SET
+       alert_level = excluded.alert_level,
+       inactive_days = excluded.inactive_days,
+       username = excluded.username,
+       display_name = excluded.display_name`
+  ).run(
+    data.discord_user_id,
+    data.username,
+    data.display_name,
+    data.alert_level,
+    data.inactive_days,
+    data.date_wib
+  );
+
+  return db
+    .prepare('SELECT * FROM staff_alerts WHERE discord_user_id = ? AND date_wib = ?')
+    .get(data.discord_user_id, data.date_wib) as unknown as StaffAlert;
+}
+
+export function listActiveStaffAlerts(): StaffAlert[] {
+  return db
+    .prepare(
+      `SELECT * FROM staff_alerts
+       WHERE dismissed = 0
+       ORDER BY CASE alert_level WHEN 'red' THEN 0 ELSE 1 END, inactive_days DESC, id DESC
+       LIMIT 100`
+    )
+    .all() as unknown as StaffAlert[];
+}
+
+export function getStaffAlertById(id: number): StaffAlert | undefined {
+  return db.prepare('SELECT * FROM staff_alerts WHERE id = ?').get(id) as unknown as
+    | StaffAlert
+    | undefined;
+}
+
+export function markStaffAlertWarned(id: number): void {
+  db.prepare('UPDATE staff_alerts SET warning_sent = 1 WHERE id = ?').run(id);
+}
+
+export function dismissStaffAlert(id: number): void {
+  db.prepare('UPDATE staff_alerts SET dismissed = 1 WHERE id = ?').run(id);
 }

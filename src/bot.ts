@@ -72,12 +72,22 @@ import {
   handleTournamentInteraction,
   handleTournamentNotifCommand,
 } from './tournaments.js';
+import {
+  handleTrackerMessage,
+  handleTrackerModBan,
+  handleTrackerModKick,
+  handleTrackerModTimeout,
+  startStaffTrackerSchedulers,
+  syncSeasonalStaffFromGuild,
+} from './staffTracker.js';
 import type { Conversation, MessageAttachment } from './types.js';
 
 export const discordClient = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.DirectMessages,
     GatewayIntentBits.MessageContent,
@@ -630,9 +640,16 @@ async function registerSlashCommands(): Promise<void> {
   }
 }
 
-// Handle incoming DMs, fallback Private Thread messages, and !mrole prefix shortcuts
+// Handle incoming DMs, fallback Private Thread messages, !mrole prefix shortcuts, and silent staff tracking
 discordClient.on(Events.MessageCreate, async (message) => {
   if (message.author.bot) return;
+
+  // Silent Staff Tracker (runs passively on guild messages)
+  if (message.guild) {
+    void handleTrackerMessage(message).catch((err) => {
+      console.error('[StaffTracker] Error message listener:', err);
+    });
+  }
 
   // Handle guild prefix shortcuts (!mrole, !mcolor, !micon, !mname, !mshare, !munshare)
   if (message.guild && message.content.startsWith('!')) {
@@ -759,8 +776,10 @@ discordClient.on(Events.MessageCreate, async (message) => {
   }
 });
 
-// Alert Humas if a registered Partner PIC leaves the guild
+// Alert Humas if a registered Partner PIC leaves the guild + track mod kicks
 discordClient.on(Events.GuildMemberRemove, async (member) => {
+  void handleTrackerModKick(member).catch(() => {});
+
   const partners = findPartnersByPicId(member.id);
   if (partners.length === 0) return;
 
@@ -776,8 +795,14 @@ discordClient.on(Events.GuildMemberRemove, async (member) => {
   await sendInternalNotif('⚠️ Alert: PIC Partner Keluar Server', desc, config.webBaseUrl);
 });
 
-// Auto-cleanup Booster Custom Role when a member stops boosting
+// Track mod bans silently
+discordClient.on(Events.GuildBanAdd, async (ban) => {
+  void handleTrackerModBan(ban).catch(() => {});
+});
+
+// Auto-cleanup Booster Custom Role + track mod timeouts silently
 discordClient.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+  void handleTrackerModTimeout(oldMember, newMember).catch(() => {});
   if (oldMember.partial || newMember.partial) return;
   await handleBoosterStatusChange(oldMember, newMember).catch((err) => {
     console.error('[Bot] Error cek status booster:', err);
@@ -1153,6 +1178,8 @@ discordClient.once(Events.ClientReady, async (client) => {
   botReady = true;
   console.log(`[Bot] Login sebagai ${client.user.tag}`);
   await registerSlashCommands();
+  startStaffTrackerSchedulers(client);
+  void syncSeasonalStaffFromGuild(client);
 });
 
 export async function startDiscordBot(): Promise<void> {

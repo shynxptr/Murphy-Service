@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Bell,
   Calendar,
@@ -60,6 +61,9 @@ const WarningsView = lazy(() =>
 const AuditLogsView = lazy(() =>
   import('./components/AuditLogsView').then((m) => ({ default: m.AuditLogsView }))
 );
+const StaffTrackerView = lazy(() =>
+  import('./components/StaffTrackerView').then((m) => ({ default: m.StaffTrackerView }))
+);
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -76,6 +80,7 @@ type Page =
   | 'events'
   | 'aspirations'
   | 'warnings'
+  | 'stafftracker'
   | 'audit'
   | 'settings';
 
@@ -188,7 +193,10 @@ export default function App() {
     { id: 'aspirations', label: 'Aspirasi', icon: Lightbulb },
     { id: 'warnings', label: 'Warnings', icon: AlertTriangle },
     ...(user.role === 'superadmin'
-      ? [{ id: 'audit' as Page, label: 'Audit Log', icon: ShieldCheck }]
+      ? [
+          { id: 'stafftracker' as Page, label: 'Staff Tracker', icon: Activity },
+          { id: 'audit' as Page, label: 'Audit Log', icon: ShieldCheck },
+        ]
       : []),
     { id: 'settings', label: 'Pengaturan', icon: Settings },
   ];
@@ -356,6 +364,9 @@ export default function App() {
           {page === 'events' && <EventsView />}
           {page === 'aspirations' && <AspirationsView />}
           {page === 'warnings' && <WarningsView user={user} />}
+          {page === 'stafftracker' && user.role === 'superadmin' && (
+            <StaffTrackerView onOpenChat={(id, name) => void handleOpenQuickChat(id, name)} />
+          )}
           {page === 'audit' && user.role === 'superadmin' && <AuditLogsView />}
           {page === 'settings' && <SettingsView user={user} />}
         </Suspense>

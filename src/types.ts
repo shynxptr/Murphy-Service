@@ -301,3 +301,64 @@ export interface TournamentRegistration {
   reviewed_by: string | null;
   created_at: string;
 }
+
+export interface DivisionArchiveMapping {
+  division: string;
+  roleId: string;
+  channelId: string;
+}
+
+export interface StaffTrackerSettings {
+  enabled: boolean;
+  seasonalStaffRoleId: string;
+  prRoleId: string;
+  modRoleId: string;
+  generalCategoryIds: string[];
+  generalChannelIds: string[];
+  modLogChannelId: string;
+  divisionArchiveChannels: DivisionArchiveMapping[];
+  weeklyTargetDays: number;
+}
+
+export interface StaffProfile {
+  id: number;
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  avatar: string | null;
+  division: string;
+  is_on_leave: number;
+  leave_note: string;
+  last_active_at: string | null;
+  last_warned_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StaffDailyStat {
+  id: number;
+  discord_user_id: string;
+  date_wib: string;
+  general_messages: number;
+  voice_minutes: number;
+  pr_new_member_greets: number;
+  pr_revivals: number;
+  mod_timeouts: number;
+  mod_kicks: number;
+  mod_bans: number;
+  mod_logs: number;
+  division_tasks: number;
+}
+
+export interface StaffAlert {
+  id: number;
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  alert_level: 'yellow' | 'red';
+  inactive_days: number;
+  date_wib: string;
+  warning_sent: number;
+  dismissed: number;
+  created_at: string;
+}

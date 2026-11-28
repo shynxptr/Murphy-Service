@@ -1,0 +1,838 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Download,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Save,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { apiFetch } from '../api';
+import type {
+  StaffAggregatedRow,
+  StaffAlert,
+  StaffDailyStat,
+  StaffTrackerSettings,
+} from '../types';
+
+interface Props {
+  onOpenChat: (discordUserId: string, username: string) => void;
+}
+
+function formatVoice(mins: number): string {
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h}j ${m}m`;
+}
+
+export function StaffTrackerView({ onOpenChat }: Props) {
+  const [tab, setTab] = useState<'overview' | 'settings'>('overview');
+  const [range, setRange] = useState<'week' | 'month' | 'all'>('week');
+  const [staff, setStaff] = useState<StaffAggregatedRow[]>([]);
+  const [alerts, setAlerts] = useState<StaffAlert[]>([]);
+  const [settings, setSettings] = useState<StaffTrackerSettings | null>(null);
+  const [roles, setRoles] = useState<Array<{ id: string; name: string; color: string }>>([]);
+  const [channels, setChannels] = useState<
+    Array<{ id: string; name: string; parentName: string | null }>
+  >([]);
+  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+
+  const [syncing, setSyncing] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [warningAlertId, setWarningAlertId] = useState<number | null>(null);
+  const [bannerMsg, setBannerMsg] = useState('');
+
+  // Staff Detail Modal (30-day daily history)
+  const [detailStaff, setDetailStaff] = useState<StaffAggregatedRow | null>(null);
+  const [detailHistory, setDetailHistory] = useState<StaffDailyStat[]>([]);
+
+  // Leave / Izin Modal
+  const [leaveTarget, setLeaveTarget] = useState<StaffAggregatedRow | null>(null);
+  const [leaveNote, setLeaveNote] = useState('');
+
+  async function loadDashboard() {
+    const res = await apiFetch<{
+      staff: StaffAggregatedRow[];
+      alerts: StaffAlert[];
+      settings: StaffTrackerSettings;
+      roles: Array<{ id: string; name: string; color: string }>;
+      channels: Array<{ id: string; name: string; parentName: string | null }>;
+      categories: Array<{ id: string; name: string }>;
+    }>(`/api/staff-tracker/dashboard?range=${range}`);
+    setStaff(res.staff);
+    setAlerts(res.alerts);
+    setSettings(res.settings);
+    setRoles(res.roles);
+    setChannels(res.channels);
+    setCategories(res.categories);
+  }
+
+  useEffect(() => {
+    void loadDashboard();
+  }, [range]);
+
+  async function handleSync() {
+    setSyncing(true);
+    try {
+      const res = await apiFetch<{ synced: number }>('/api/staff-tracker/sync', { method: 'POST' });
+      setBannerMsg(`Berhasil sinkronisasi ${res.synced} anggota Seasonal Staff dari server Discord!`);
+      setTimeout(() => setBannerMsg(''), 3500);
+      await loadDashboard();
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleRunCheck() {
+    setChecking(true);
+    try {
+      const res = await apiFetch<{ result: { yellowCount: number; redCount: number } }>(
+        '/api/staff-tracker/run-check',
+        { method: 'POST' }
+      );
+      setBannerMsg(
+        `Cek ghosting selesai: 🔴 ${res.result.redCount} siap demote, 🟡 ${res.result.yellowCount} perlu peringatan.`
+      );
+      setTimeout(() => setBannerMsg(''), 4000);
+      await loadDashboard();
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function handleSendWarning(alert: StaffAlert) {
+    if (
+      !confirm(
+        `Kirim DM peringatan keaktifan via Bot Humas ke ${alert.display_name || alert.username} (pasif ${alert.inactive_days} hari)?`
+      )
+    ) {
+      return;
+    }
+    setWarningAlertId(alert.id);
+    try {
+      const res = await apiFetch<{ dmSent: boolean; dmError: string | null }>(
+        `/api/staff-tracker/alerts/${alert.id}/warn`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setBannerMsg(
+        res.dmSent
+          ? `✅ Peringatan resmi berhasil dikirim ke ${alert.display_name || alert.username}!`
+          : `⚠️ Warning tercatat, tapi DM gagal (${res.dmError || 'DM tertutup'}).`
+      );
+      setTimeout(() => setBannerMsg(''), 4500);
+      await loadDashboard();
+    } finally {
+      setWarningAlertId(null);
+    }
+  }
+
+  async function handleDismissAlert(alertId: number) {
+    await apiFetch(`/api/staff-tracker/alerts/${alertId}/dismiss`, { method: 'POST' });
+    await loadDashboard();
+  }
+
+  async function openDetail(row: StaffAggregatedRow) {
+    setDetailStaff(row);
+    const res = await apiFetch<{ history: StaffDailyStat[] }>(
+      `/api/staff-tracker/staff/${row.discord_user_id}`
+    );
+    setDetailHistory(res.history);
+  }
+
+  async function handleSaveLeave(e: FormEvent) {
+    e.preventDefault();
+    if (!leaveTarget) return;
+    await apiFetch(`/api/staff-tracker/staff/${leaveTarget.discord_user_id}/leave`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        is_on_leave: leaveTarget.is_on_leave === 0,
+        leave_note: leaveTarget.is_on_leave === 0 ? leaveNote : '',
+      }),
+    });
+    setLeaveTarget(null);
+    setLeaveNote('');
+    await loadDashboard();
+  }
+
+  async function handleSaveSettings(e: FormEvent) {
+    e.preventDefault();
+    if (!settings) return;
+    await apiFetch('/api/staff-tracker/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
+    setBannerMsg('✅ Pengaturan Silent Staff Tracker berhasil disimpan!');
+    setTimeout(() => setBannerMsg(''), 3500);
+  }
+
+  function toggleIdInList(list: string[], id: string): string[] {
+    return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  }
+
+  const targetDays = settings?.weeklyTargetDays || 4;
+
+  return (
+    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-white flex items-center gap-2">
+            <Activity className="w-5 h-5 text-emerald-400" />
+            Panel Rahasia Owner — Silent Staff Tracker
+          </h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            100% senyap di Discord • Hanya dapat diakses oleh akun <strong>Ketua (Super Admin)</strong>.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs">
+          <button
+            onClick={() => setTab('overview')}
+            className={`px-3 py-1.5 rounded-md font-medium cursor-pointer ${
+              tab === 'overview' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Performa & Alert ({alerts.length})
+          </button>
+          <button
+            onClick={() => setTab('settings')}
+            className={`px-3 py-1.5 rounded-md font-medium flex items-center gap-1 cursor-pointer ${
+              tab === 'settings' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" /> Pengaturan
+          </button>
+        </div>
+      </div>
+
+      {bannerMsg && (
+        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center justify-between">
+          <span>{bannerMsg}</span>
+          <button onClick={() => setBannerMsg('')} className="cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {tab === 'overview' && (
+        <>
+          {/* Ghosting & Inactivity Alerts (Cron 20.00 WIB) */}
+          {alerts.length > 0 && (
+            <div className="space-y-2.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-400" />
+                Ghosting & Inactivity Alerts ({alerts.length})
+              </h2>
+              <div className="grid md:grid-cols-2 gap-3">
+                {alerts.map((a) => {
+                  const isRed = a.alert_level === 'red';
+                  return (
+                    <div
+                      key={a.id}
+                      className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 ${
+                        isRed
+                          ? 'bg-red-500/10 border-red-500/40'
+                          : 'bg-amber-500/10 border-amber-500/40'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-bold text-white flex items-center gap-2">
+                            <span>{a.display_name || a.username}</span>
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                                isRed
+                                  ? 'bg-red-500/30 text-red-200'
+                                  : 'bg-amber-500/30 text-amber-200'
+                              }`}
+                            >
+                              {isRed ? '🔴 SIAP DEMOTE' : '🟡 PERLU PERINGATAN'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-300 mt-1">
+                            Pasif selama <strong>{a.inactive_days} hari</strong> tanpa status izin (cek{' '}
+                            {a.date_wib}).
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => void handleDismissAlert(a.id)}
+                          title="Tutup alert"
+                          className="text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          disabled={warningAlertId === a.id}
+                          onClick={() => void handleSendWarning(a)}
+                          className={`text-xs px-3 py-1.5 rounded-lg font-medium text-white flex items-center gap-1 cursor-pointer ${
+                            isRed
+                              ? 'bg-red-600 hover:bg-red-500'
+                              : 'bg-amber-600 hover:bg-amber-500'
+                          }`}
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          {a.warning_sent
+                            ? 'Kirim Peringatan Ulang'
+                            : warningAlertId === a.id
+                            ? 'Mengirim...'
+                            : 'Kirim Peringatan via Bot'}
+                        </button>
+                        <button
+                          onClick={() => onOpenChat(a.discord_user_id, a.username || a.display_name)}
+                          className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" /> Chat
+                        </button>
+                        {a.warning_sent === 1 && (
+                          <span className="text-[11px] text-emerald-300 flex items-center gap-1 ml-auto">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Sudah Diperingatkan
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs">
+              {(['week', 'month', 'all'] as const).map((r) => (
+                <button
+                  key={r}
+                  onClick={() => setRange(r)}
+                  className={`px-3 py-1 rounded-md cursor-pointer ${
+                    range === r ? 'bg-slate-800 text-white font-medium' : 'text-slate-400'
+                  }`}
+                >
+                  {r === 'week' ? 'Minggu Ini' : r === 'month' ? 'Bulan Ini' : 'Semua'}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => void handleSync()}
+                disabled={syncing}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                Sync Staff
+              </button>
+              <button
+                onClick={() => void handleRunCheck()}
+                disabled={checking}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/30 cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                Cek Ghosting Sekarang
+              </button>
+              <a
+                href={`/api/staff-tracker/export/csv?range=${range}`}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <Download className="w-3.5 h-3.5" /> CSV
+              </a>
+            </div>
+          </div>
+
+          {/* Staff Table */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-950/70 text-slate-400 uppercase text-[11px] border-b border-slate-800">
+                <tr>
+                  <th className="p-3">Staff & Divisi</th>
+                  <th className="p-3">Hari Aktif</th>
+                  <th className="p-3">General Chat</th>
+                  <th className="p-3">Voice (Anti-AFK)</th>
+                  <th className="p-3">PR (Sapa / Revival)</th>
+                  <th className="p-3">Mod / Tugas Divisi</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {staff.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="p-8 text-center text-slate-500">
+                      Belum ada data staff. Buka tab <strong>Pengaturan</strong> untuk memilih Role Seasonal Staff & Channel, lalu klik <strong>Sync Staff</strong>!
+                    </td>
+                  </tr>
+                )}
+                {staff.map((s) => {
+                  const modTotal = s.mod_timeouts + s.mod_kicks + s.mod_bans + s.mod_logs;
+                  const pct =
+                    range === 'week'
+                      ? Math.min(100, Math.round((s.active_days / Math.max(1, targetDays)) * 100))
+                      : 100;
+                  return (
+                    <tr key={s.discord_user_id} className="hover:bg-slate-800/40">
+                      <td className="p-3">
+                        <div className="font-semibold text-white">{s.display_name || s.username}</div>
+                        <div className="text-[11px] text-indigo-300">{s.division}</div>
+                      </td>
+                      <td className="p-3">
+                        <div className="font-semibold text-white">
+                          {s.active_days} hari
+                          {range === 'week' ? ` / ${targetDays}` : ''}
+                        </div>
+                        {range === 'week' && (
+                          <div className="w-20 h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1">
+                            <div
+                              className={`h-full ${
+                                s.active_days >= targetDays ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-slate-200 font-medium">{s.general_messages}</td>
+                      <td className="p-3 text-slate-200 font-medium">
+                        {formatVoice(s.voice_minutes)}
+                      </td>
+                      <td className="p-3 text-slate-300">
+                        {s.pr_new_member_greets} sapa •{' '}
+                        <strong className="text-emerald-400">{s.pr_revivals} revival</strong>
+                      </td>
+                      <td className="p-3 text-slate-300">
+                        {modTotal > 0 && (
+                          <div>
+                            Mod: {s.mod_timeouts}T / {s.mod_kicks}K / {s.mod_bans}B / {s.mod_logs}L
+                          </div>
+                        )}
+                        {s.division_tasks > 0 && (
+                          <div className="text-amber-300">Tugas: {s.division_tasks}</div>
+                        )}
+                        {modTotal === 0 && s.division_tasks === 0 && (
+                          <span className="text-slate-600">-</span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        {s.is_on_leave ? (
+                          <span
+                            title={s.leave_note}
+                            className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10px] font-medium"
+                          >
+                            🏖️ Izin
+                          </span>
+                        ) : s.inactive_days >= 6 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-red-500/20 text-red-300 text-[10px] font-semibold">
+                            🔴 Pasif {s.inactive_days}h
+                          </span>
+                        ) : s.inactive_days >= 4 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
+                            🟡 Pasif {s.inactive_days}h
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-medium">
+                            🟢 Aktif
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => void openDetail(s)}
+                            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                          >
+                            Detail
+                          </button>
+                          <button
+                            onClick={() => {
+                              setLeaveTarget(s);
+                              setLeaveNote(s.leave_note || '');
+                            }}
+                            className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 cursor-pointer"
+                          >
+                            {s.is_on_leave ? 'Cabut Izin' : 'Set Izin'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {tab === 'settings' && settings && (
+        <form
+          onSubmit={handleSaveSettings}
+          className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-5"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-white">Konfigurasi Silent Staff Tracker</h2>
+            <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.enabled}
+                onChange={(e) => setSettings({ ...settings, enabled: e.target.checked })}
+              />
+              Aktifkan Tracking Senyap
+            </label>
+          </div>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Role Seasonal Staff *</label>
+              <select
+                value={settings.seasonalStaffRoleId}
+                onChange={(e) =>
+                  setSettings({ ...settings, seasonalStaffRoleId: e.target.value })
+                }
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+              >
+                <option value="">— Pilih Role —</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    @{r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Role Divisi PR</label>
+              <select
+                value={settings.prRoleId}
+                onChange={(e) => setSettings({ ...settings, prRoleId: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+              >
+                <option value="">— Pilih Role PR —</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    @{r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Role Moderator</label>
+              <select
+                value={settings.modRoleId}
+                onChange={(e) => setSettings({ ...settings, modRoleId: e.target.value })}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+              >
+                <option value="">— Pilih Role Mod —</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    @{r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Target Hari Aktif / Minggu</label>
+              <input
+                type="number"
+                min={1}
+                max={7}
+                value={settings.weeklyTargetDays}
+                onChange={(e) =>
+                  setSettings({ ...settings, weeklyTargetDays: Number(e.target.value) })
+                }
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+              />
+            </div>
+          </div>
+
+          {/* General Categories */}
+          <div>
+            <label className="text-xs text-slate-400 block mb-1.5">
+              Kategori General (Semua channel di dalam kategori ini otomatis dihitung)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {categories.map((cat) => {
+                const active = settings.generalCategoryIds.includes(cat.id);
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        generalCategoryIds: toggleIdInList(settings.generalCategoryIds, cat.id),
+                      })
+                    }
+                    className={`text-xs px-2.5 py-1 rounded-lg cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-950 border border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    📁 {cat.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Specific General Channels */}
+          <div>
+            <label className="text-xs text-slate-400 block mb-1.5">
+              Atau Pilih Channel General Spesifik
+            </label>
+            <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-950 border border-slate-800">
+              {channels.map((ch) => {
+                const active = settings.generalChannelIds.includes(ch.id);
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        generalChannelIds: toggleIdInList(settings.generalChannelIds, ch.id),
+                      })
+                    }
+                    className={`text-[11px] px-2 py-1 rounded-md cursor-pointer ${
+                      active ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    #{ch.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* #mod-log */}
+          <div>
+            <label className="text-xs text-slate-400 block mb-1">Channel #mod-log</label>
+            <select
+              value={settings.modLogChannelId}
+              onChange={(e) => setSettings({ ...settings, modLogChannelId: e.target.value })}
+              className="w-full sm:w-80 px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+            >
+              <option value="">— Pilih Channel #mod-log —</option>
+              {channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  #{ch.name} {ch.parentName ? `(${ch.parentName})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Division Archive Channels */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs text-slate-400">
+                Mapping Channel Arsip Laporan Divisi (Event & Host, Creative, Staff Girls, dll)
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings({
+                    ...settings,
+                    divisionArchiveChannels: [
+                      ...settings.divisionArchiveChannels,
+                      { division: '', roleId: '', channelId: '' },
+                    ],
+                  })
+                }
+                className="text-xs text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Tambah Divisi
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {settings.divisionArchiveChannels.map((row, idx) => (
+                <div key={idx} className="grid sm:grid-cols-4 gap-2 items-center">
+                  <input
+                    value={row.division}
+                    onChange={(e) => {
+                      const next = [...settings.divisionArchiveChannels];
+                      next[idx] = { ...row, division: e.target.value };
+                      setSettings({ ...settings, divisionArchiveChannels: next });
+                    }}
+                    placeholder="Nama Divisi"
+                    className="px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                  />
+                  <select
+                    value={row.roleId}
+                    onChange={(e) => {
+                      const next = [...settings.divisionArchiveChannels];
+                      next[idx] = { ...row, roleId: e.target.value };
+                      setSettings({ ...settings, divisionArchiveChannels: next });
+                    }}
+                    className="px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                  >
+                    <option value="">— Role Divisi —</option>
+                    {roles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        @{r.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={row.channelId}
+                    onChange={(e) => {
+                      const next = [...settings.divisionArchiveChannels];
+                      next[idx] = { ...row, channelId: e.target.value };
+                      setSettings({ ...settings, divisionArchiveChannels: next });
+                    }}
+                    className="px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                  >
+                    <option value="">— Channel Arsip —</option>
+                    {channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        #{ch.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        divisionArchiveChannels: settings.divisionArchiveChannels.filter(
+                          (_, i) => i !== idx
+                        ),
+                      })
+                    }
+                    className="p-1.5 rounded hover:bg-red-500/20 text-slate-500 hover:text-red-400 justify-self-start cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            Simpan Pengaturan Tracker
+          </button>
+        </form>
+      )}
+
+      {/* Staff 30-day Detail Modal */}
+      {detailStaff && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 max-h-[85dvh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-semibold text-white">
+                  Detail Harian: {detailStaff.display_name || detailStaff.username}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  {detailStaff.division} • Pasif {detailStaff.inactive_days} hari
+                </p>
+              </div>
+              <button onClick={() => setDetailStaff(null)} className="cursor-pointer">
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+
+            {detailHistory.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                Belum ada log aktivitas harian tercatat.
+              </p>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="py-2">Tanggal (WIB)</th>
+                    <th className="py-2">Chat</th>
+                    <th className="py-2">Voice</th>
+                    <th className="py-2">PR (Sapa/Rev)</th>
+                    <th className="py-2">Mod / Tugas</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {detailHistory.map((h) => (
+                    <tr key={h.id}>
+                      <td className="py-2 font-mono text-slate-300">{h.date_wib}</td>
+                      <td className="py-2 text-white">{h.general_messages}</td>
+                      <td className="py-2 text-slate-200">{formatVoice(h.voice_minutes)}</td>
+                      <td className="py-2 text-slate-300">
+                        {h.pr_new_member_greets} / {h.pr_revivals}
+                      </td>
+                      <td className="py-2 text-slate-300">
+                        Mod {h.mod_timeouts + h.mod_kicks + h.mod_bans + h.mod_logs} • Tugas{' '}
+                        {h.division_tasks}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Toggle Izin (LOA) Modal */}
+      {leaveTarget && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveLeave}
+            className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-white text-sm">
+                {leaveTarget.is_on_leave
+                  ? `Aktifkan Kembali ${leaveTarget.display_name}`
+                  : `Set Status Izin (LOA) — ${leaveTarget.display_name}`}
+              </h3>
+              <button type="button" onClick={() => setLeaveTarget(null)} className="cursor-pointer">
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+            {leaveTarget.is_on_leave === 0 ? (
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">
+                  Catatan Izin (Opsional — misal: Ujian sampai 5 Des)
+                </label>
+                <input
+                  value={leaveNote}
+                  onChange={(e) => setLeaveNote(e.target.value)}
+                  placeholder="Alasan / durasi izin..."
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+                />
+              </div>
+            ) : (
+              <p className="text-xs text-slate-300">
+                Staff ini akan kembali masuk pemantauan ghosting harian 20.00 WIB.
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLeaveTarget(null)}
+                className="px-3 py-2 text-xs text-slate-300 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium cursor-pointer"
+              >
+                Simpan Status
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
