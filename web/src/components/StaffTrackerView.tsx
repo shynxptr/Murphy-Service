@@ -15,11 +15,22 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import type {
+  StaffActivityLog,
+  StaffActivityType,
   StaffAggregatedRow,
   StaffAlert,
   StaffDailyStat,
   StaffTrackerSettings,
+  TodayStaffChecklistRow,
 } from '../types';
+
+const ACTIVITY_META: Record<StaffActivityType, { label: string; color: string }> = {
+  general_chat: { label: '💬 General Chat', color: 'bg-indigo-500/20 text-indigo-300' },
+  pr_greet: { label: '👋 Sapa Member Baru', color: 'bg-emerald-500/20 text-emerald-300' },
+  pr_revival: { label: '🔥 PR Revival', color: 'bg-amber-500/20 text-amber-300' },
+  mod_action: { label: '🛡️ Mod Action', color: 'bg-red-500/20 text-red-300' },
+  division_task: { label: '📋 Tugas Divisi', color: 'bg-sky-500/20 text-sky-300' },
+};
 
 interface Props {
   onOpenChat: (discordUserId: string, username: string) => void;
@@ -33,7 +44,7 @@ function formatVoice(mins: number): string {
 }
 
 export function StaffTrackerView({ onOpenChat }: Props) {
-  const [tab, setTab] = useState<'overview' | 'settings'>('overview');
+  const [tab, setTab] = useState<'overview' | 'logs' | 'settings'>('overview');
   const [range, setRange] = useState<'week' | 'month' | 'all'>('week');
   const [staff, setStaff] = useState<StaffAggregatedRow[]>([]);
   const [alerts, setAlerts] = useState<StaffAlert[]>([]);
@@ -43,6 +54,13 @@ export function StaffTrackerView({ onOpenChat }: Props) {
     Array<{ id: string; name: string; parentName: string | null }>
   >([]);
   const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+
+  // Today Checklist & Live Activity Logs
+  const [todayDateWib, setTodayDateWib] = useState('');
+  const [todayChecklist, setTodayChecklist] = useState<TodayStaffChecklistRow[]>([]);
+  const [activityLogs, setActivityLogs] = useState<StaffActivityLog[]>([]);
+  const [logUserFilter, setLogUserFilter] = useState('all');
+  const [logTypeFilter, setLogTypeFilter] = useState('all');
 
   const [syncing, setSyncing] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -74,9 +92,29 @@ export function StaffTrackerView({ onOpenChat }: Props) {
     setCategories(res.categories);
   }
 
+  async function loadLogs() {
+    const params = new URLSearchParams();
+    if (logUserFilter !== 'all') params.set('userId', logUserFilter);
+    if (logTypeFilter !== 'all') params.set('type', logTypeFilter);
+    const res = await apiFetch<{
+      dateWib: string;
+      checklist: TodayStaffChecklistRow[];
+      logs: StaffActivityLog[];
+    }>(`/api/staff-tracker/logs?${params.toString()}`);
+    setTodayDateWib(res.dateWib);
+    setTodayChecklist(res.checklist);
+    setActivityLogs(res.logs);
+  }
+
   useEffect(() => {
     void loadDashboard();
   }, [range]);
+
+  useEffect(() => {
+    if (tab === 'logs') {
+      void loadLogs();
+    }
+  }, [tab, logUserFilter, logTypeFilter]);
 
   async function handleSync() {
     setSyncing(true);
@@ -191,7 +229,7 @@ export function StaffTrackerView({ onOpenChat }: Props) {
           </p>
         </div>
 
-        <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs">
+        <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs">
           <button
             onClick={() => setTab('overview')}
             className={`px-3 py-1.5 rounded-md font-medium cursor-pointer ${
@@ -199,6 +237,14 @@ export function StaffTrackerView({ onOpenChat }: Props) {
             }`}
           >
             Performa & Alert ({alerts.length})
+          </button>
+          <button
+            onClick={() => setTab('logs')}
+            className={`px-3 py-1.5 rounded-md font-medium cursor-pointer ${
+              tab === 'logs' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Log & Cek Hari Ini
           </button>
           <button
             onClick={() => setTab('settings')}
@@ -467,6 +513,187 @@ export function StaffTrackerView({ onOpenChat }: Props) {
             </table>
           </div>
         </>
+      )}
+
+      {tab === 'logs' && (
+        <div className="space-y-6">
+          {/* Today's Staff Checklist */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+            <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-white">
+                  Checklist Keaktifan Staff Hari Ini ({todayDateWib || 'WIB'})
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  Cek cepat siapa yang sudah chat di General, sudah menyapa member baru, dan masuk Voice hari ini.
+                </p>
+              </div>
+              <button
+                onClick={() => void loadLogs()}
+                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950/70 text-slate-400 uppercase text-[11px] border-b border-slate-800">
+                  <tr>
+                    <th className="p-3">Staff</th>
+                    <th className="p-3">Chat General</th>
+                    <th className="p-3">Sapa Member Baru</th>
+                    <th className="p-3">Voice Hari Ini</th>
+                    <th className="p-3">Mod / Tugas</th>
+                    <th className="p-3 text-right">Log</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {todayChecklist.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-slate-500">
+                        Belum ada staff terdaftar. Klik Sync Staff dulu di tab Performa.
+                      </td>
+                    </tr>
+                  )}
+                  {todayChecklist.map((c) => (
+                    <tr key={c.discord_user_id} className="hover:bg-slate-800/40">
+                      <td className="p-3">
+                        <div className="font-semibold text-white">
+                          {c.display_name || c.username}
+                          {c.is_on_leave === 1 && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                              Izin
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-indigo-300">{c.division}</div>
+                      </td>
+                      <td className="p-3">
+                        {c.chatted_today ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-medium">
+                            ✅ {c.general_messages} chat
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">
+                            ❌ Belum
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        {c.greeted_today ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-medium">
+                            👋 {c.pr_new_member_greets}x sapa
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">➖ Belum</span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        {c.voiced_today ? (
+                          <span className="text-emerald-300 font-medium">
+                            🎙️ {formatVoice(c.voice_minutes)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">➖</span>
+                        )}
+                      </td>
+                      <td className="p-3 text-slate-300">
+                        {c.mod_actions > 0 || c.division_tasks > 0 ? (
+                          <span>
+                            Mod {c.mod_actions} • Tugas {c.division_tasks}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">-</span>
+                        )}
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          onClick={() => setLogUserFilter(c.discord_user_id)}
+                          className="text-[11px] px-2.5 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 cursor-pointer"
+                        >
+                          Lihat Log
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Activity Log Feed */}
+          <div className="p-4 sm:p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">Timeline Log Aktivitas Staff</h2>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  value={logUserFilter}
+                  onChange={(e) => setLogUserFilter(e.target.value)}
+                  className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                >
+                  <option value="all">Semua Staff</option>
+                  {staff.map((s) => (
+                    <option key={s.discord_user_id} value={s.discord_user_id}>
+                      {s.display_name || s.username}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={logTypeFilter}
+                  onChange={(e) => setLogTypeFilter(e.target.value)}
+                  className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                >
+                  <option value="all">Semua Aktivitas</option>
+                  <option value="general_chat">💬 General Chat</option>
+                  <option value="pr_greet">👋 Sapa Member Baru</option>
+                  <option value="pr_revival">🔥 PR Revival</option>
+                  <option value="mod_action">🛡️ Mod Action</option>
+                  <option value="division_task">📋 Tugas Divisi</option>
+                </select>
+              </div>
+            </div>
+
+            {activityLogs.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                Belum ada log aktivitas untuk filter ini.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+                {activityLogs.map((log) => {
+                  const meta = ACTIVITY_META[log.activity_type] || {
+                    label: log.activity_type,
+                    color: 'bg-slate-800 text-slate-300',
+                  };
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-col gap-1 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white">
+                            {log.display_name || log.username}
+                          </span>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${meta.color}`}>
+                            {meta.label}
+                          </span>
+                          {log.channel_name && (
+                            <span className="text-[11px] text-slate-400">#{log.channel_name}</span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-500">
+                          {new Date(log.created_at + 'Z').toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      <p className="text-slate-300 break-words">{log.summary}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {tab === 'settings' && settings && (

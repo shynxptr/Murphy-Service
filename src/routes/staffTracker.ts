@@ -12,7 +12,9 @@ import {
   getStaffDailyHistory,
   getStaffProfile,
   getStaffTrackerSettings,
+  getTodayStaffChecklist,
   listActiveStaffAlerts,
+  listStaffActivityLogs,
   logAudit,
   markStaffAlertWarned,
   markStaffWarned,
@@ -22,6 +24,7 @@ import {
 } from '../db.js';
 import { emitNewMessage } from '../realtime.js';
 import {
+  getWibDateString,
   getWibStartOfMonthDateString,
   getWibStartOfWeekDateString,
   listGuildRolesAndChannels,
@@ -56,6 +59,15 @@ staffTrackerRouter.get('/dashboard', async (req, res) => {
     settings,
     ...guildMeta,
   });
+});
+
+staffTrackerRouter.get('/logs', (req, res) => {
+  const userId = req.query.userId ? String(req.query.userId) : 'all';
+  const type = req.query.type ? String(req.query.type) : 'all';
+  const dateWib = getWibDateString();
+  const checklist = getTodayStaffChecklist(dateWib);
+  const logs = listStaffActivityLogs({ userId, type, limit: 150 });
+  res.json({ dateWib, checklist, logs });
 });
 
 staffTrackerRouter.get('/staff/:userId', (req, res) => {

@@ -391,3 +391,41 @@ export interface StaffAlert {
   dismissed: number;
   created_at: string;
 }
+
+export type StaffActivityType =
+  | 'general_chat'
+  | 'pr_greet'
+  | 'pr_revival'
+  | 'mod_action'
+  | 'division_task';
+
+export interface StaffActivityLog {
+  id: number;
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  division: string;
+  activity_type: StaffActivityType;
+  channel_name: string;
+  summary: string;
+  date_wib: string;
+  created_at: string;
+}
+
+export interface TodayStaffChecklistRow {
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  division: string;
+  is_on_leave: number;
+  last_active_at: string | null;
+  chatted_today: boolean;
+  greeted_today: boolean;
+  voiced_today: boolean;
+  general_messages: number;
+  voice_minutes: number;
+  pr_new_member_greets: number;
+  pr_revivals: number;
+  mod_actions: number;
+  division_tasks: number;
+}

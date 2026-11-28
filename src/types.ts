@@ -363,3 +363,23 @@ export interface StaffAlert {
   dismissed: number;
   created_at: string;
 }
+
+export type StaffActivityType =
+  | 'general_chat'
+  | 'pr_greet'
+  | 'pr_revival'
+  | 'mod_action'
+  | 'division_task';
+
+export interface StaffActivityLog {
+  id: number;
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  division: string;
+  activity_type: StaffActivityType;
+  channel_name: string;
+  summary: string;
+  date_wib: string;
+  created_at: string;
+}

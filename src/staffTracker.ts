@@ -9,6 +9,7 @@ import {
 } from 'discord.js';
 import { config } from './config.js';
 import {
+  addStaffActivityLog,
   getStaffProfile,
   getStaffTrackerSettings,
   incrementStaffDailyMetric,
@@ -166,6 +167,18 @@ export async function handleTrackerMessage(message: Message): Promise<void> {
         if (rev.replyCount >= 5) {
           rev.counted = true;
           incrementStaffDailyMetric(rev.staffId, dateWib, 'pr_revivals', 1);
+          const revProf = getStaffProfile(rev.staffId);
+          const chName = 'name' in message.channel && message.channel.name ? message.channel.name : channelId;
+          addStaffActivityLog({
+            discord_user_id: rev.staffId,
+            username: revProf?.username || rev.staffId,
+            display_name: revProf?.display_name || revProf?.username || rev.staffId,
+            division: revProf?.division || 'PR',
+            activity_type: 'pr_revival',
+            channel_name: chName,
+            summary: `Berhasil menghidupkan chat sepi (>30m) dengan ${rev.replyCount} balasan member`,
+            date_wib: dateWib,
+          });
           activeRevivals.delete(channelId);
         }
       }
@@ -176,18 +189,30 @@ export async function handleTrackerMessage(message: Message): Promise<void> {
 
     // B. Track Seasonal Staff General Chat (ignore < 3 chars & bot commands)
     const isCommand = /^[!/.?$-]/.test(content);
+    const chName = 'name' in message.channel && message.channel.name ? message.channel.name : channelId;
     if (isStaff && member && content.length >= 3 && !isCommand) {
+      const div = detectDivision(member, cfg);
       upsertStaffProfile({
         discord_user_id: member.id,
         username: member.user.username,
         display_name: member.displayName,
         avatar: member.user.displayAvatarURL({ size: 64 }),
-        division: detectDivision(member, cfg),
+        division: div,
         touchActive: true,
       });
       incrementStaffDailyMetric(member.id, dateWib, 'general_messages', 1);
+      addStaffActivityLog({
+        discord_user_id: member.id,
+        username: member.user.username,
+        display_name: member.displayName,
+        division: div,
+        activity_type: 'general_chat',
+        channel_name: chName,
+        summary: content.slice(0, 140),
+        date_wib: dateWib,
+      });
 
-      // C. PR Division Specific Tracking
+      // C. PR Division Specific Tracking (also detect new-member greeting for all tracked staff!)
       const isPR = cfg.prRoleId && member.roles.cache.has(cfg.prRoleId);
       if (isPR) {
         // C1. Revival Detector: channel was quiet > 30 minutes
@@ -199,33 +224,43 @@ export async function handleTrackerMessage(message: Message): Promise<void> {
             counted: false,
           });
         }
+      }
 
-        // C2. Greeting / Replying to New Members (joined within last 7 days)
-        const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-        const targetIds = new Set<string>();
-        for (const u of message.mentions.users.values()) {
-          if (!u.bot && u.id !== member.id) targetIds.add(u.id);
+      // C2. Greeting / Replying to New Members (joined within last 7 days)
+      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+      const targetIds = new Set<string>();
+      for (const u of message.mentions.users.values()) {
+        if (!u.bot && u.id !== member.id) targetIds.add(u.id);
+      }
+      if (message.reference?.messageId) {
+        const refMsg = await message.channel.messages
+          .fetch(message.reference.messageId)
+          .catch(() => null);
+        if (refMsg && !refMsg.author.bot && refMsg.author.id !== member.id) {
+          targetIds.add(refMsg.author.id);
         }
-        if (message.reference?.messageId) {
-          const refMsg = await message.channel.messages
-            .fetch(message.reference.messageId)
-            .catch(() => null);
-          if (refMsg && !refMsg.author.bot && refMsg.author.id !== member.id) {
-            targetIds.add(refMsg.author.id);
-          }
-        }
+      }
 
-        for (const tid of targetIds) {
-          const targetMember =
-            message.guild.members.cache.get(tid) ||
-            (await message.guild.members.fetch(tid).catch(() => null));
-          if (
-            targetMember?.joinedTimestamp &&
-            now - targetMember.joinedTimestamp <= sevenDaysMs
-          ) {
-            incrementStaffDailyMetric(member.id, dateWib, 'pr_new_member_greets', 1);
-            break; // Count once per message
-          }
+      for (const tid of targetIds) {
+        const targetMember =
+          message.guild.members.cache.get(tid) ||
+          (await message.guild.members.fetch(tid).catch(() => null));
+        if (
+          targetMember?.joinedTimestamp &&
+          now - targetMember.joinedTimestamp <= sevenDaysMs
+        ) {
+          incrementStaffDailyMetric(member.id, dateWib, 'pr_new_member_greets', 1);
+          addStaffActivityLog({
+            discord_user_id: member.id,
+            username: member.user.username,
+            display_name: member.displayName,
+            division: div,
+            activity_type: 'pr_greet',
+            channel_name: chName,
+            summary: `Menyapa member baru @${targetMember.user.username}: "${content.slice(0, 100)}"`,
+            date_wib: dateWib,
+          });
+          break; // Count once per message
         }
       }
     }
@@ -233,15 +268,26 @@ export async function handleTrackerMessage(message: Message): Promise<void> {
 
   // D. Mod-Log Channel Counter
   if (cfg.modLogChannelId && channelId === cfg.modLogChannelId && isStaff && member) {
+    const div = detectDivision(member, cfg);
     upsertStaffProfile({
       discord_user_id: member.id,
       username: member.user.username,
       display_name: member.displayName,
       avatar: member.user.displayAvatarURL({ size: 64 }),
-      division: detectDivision(member, cfg),
+      division: div,
       touchActive: true,
     });
     incrementStaffDailyMetric(member.id, dateWib, 'mod_logs', 1);
+    addStaffActivityLog({
+      discord_user_id: member.id,
+      username: member.user.username,
+      display_name: member.displayName,
+      division: div,
+      activity_type: 'mod_action',
+      channel_name: 'name' in message.channel && message.channel.name ? message.channel.name : 'mod-log',
+      summary: `Post #mod-log: ${content.slice(0, 120) || '(Lampiran)'}`,
+      date_wib: dateWib,
+    });
   }
 
   // E. Division Archive Task Counter (Event & Host, Creative, Staff Girls, etc.)
@@ -250,15 +296,26 @@ export async function handleTrackerMessage(message: Message): Promise<void> {
       (d) => d.channelId && d.channelId === channelId
     );
     if (matchedArchive && (content.length >= 3 || message.attachments.size > 0)) {
+      const div = matchedArchive.division || detectDivision(member, cfg);
       upsertStaffProfile({
         discord_user_id: member.id,
         username: member.user.username,
         display_name: member.displayName,
         avatar: member.user.displayAvatarURL({ size: 64 }),
-        division: matchedArchive.division || detectDivision(member, cfg),
+        division: div,
         touchActive: true,
       });
       incrementStaffDailyMetric(member.id, dateWib, 'division_tasks', 1);
+      addStaffActivityLog({
+        discord_user_id: member.id,
+        username: member.user.username,
+        display_name: member.displayName,
+        division: div,
+        activity_type: 'division_task',
+        channel_name: 'name' in message.channel && message.channel.name ? message.channel.name : div,
+        summary: content.slice(0, 140) || `[${message.attachments.size} Lampiran Bukti Kerja]`,
+        date_wib: dateWib,
+      });
     }
   }
 }
@@ -278,13 +335,29 @@ async function creditModAction(
   if (!isSeasonalStaffMember(executorMember, cfg) && !getStaffProfile(executorId)) return;
 
   if (executorMember) {
+    const div = detectDivision(executorMember, cfg);
     upsertStaffProfile({
       discord_user_id: executorMember.id,
       username: executorMember.user.username,
       display_name: executorMember.displayName,
       avatar: executorMember.user.displayAvatarURL({ size: 64 }),
-      division: detectDivision(executorMember, cfg),
+      division: div,
       touchActive: true,
+    });
+    const labelMap = {
+      mod_timeouts: 'Timeout member',
+      mod_kicks: 'Kick member',
+      mod_bans: 'Ban member',
+    };
+    addStaffActivityLog({
+      discord_user_id: executorMember.id,
+      username: executorMember.user.username,
+      display_name: executorMember.displayName,
+      division: div,
+      activity_type: 'mod_action',
+      channel_name: 'Audit Log',
+      summary: labelMap[metric],
+      date_wib: getWibDateString(),
     });
   }
   incrementStaffDailyMetric(executorId, getWibDateString(), metric, 1);

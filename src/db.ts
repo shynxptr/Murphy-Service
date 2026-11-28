@@ -26,6 +26,8 @@ import type {
   Partner,
   QuickContact,
   QuickContactGroup,
+  StaffActivityLog,
+  StaffActivityType,
   StaffAlert,
   StaffDailyStat,
   StaffProfile,
@@ -340,6 +342,22 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_staff_daily_uid ON staff_daily_stats(discord_user_id, date_wib);
+
+  CREATE TABLE IF NOT EXISTS staff_activity_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    discord_user_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    division TEXT NOT NULL DEFAULT '',
+    activity_type TEXT NOT NULL,
+    channel_name TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    date_wib TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_staff_logs_uid ON staff_activity_logs(discord_user_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_staff_logs_date ON staff_activity_logs(date_wib, id DESC);
   CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
   CREATE INDEX IF NOT EXISTS idx_warnings_target ON warnings(target_discord_id);
   CREATE INDEX IF NOT EXISTS idx_partners_pic ON partners(pic_discord_id);
@@ -2139,4 +2157,99 @@ export function markStaffAlertWarned(id: number): void {
 
 export function dismissStaffAlert(id: number): void {
   db.prepare('UPDATE staff_alerts SET dismissed = 1 WHERE id = ?').run(id);
+}
+
+export function addStaffActivityLog(data: {
+  discord_user_id: string;
+  username: string;
+  display_name: string;
+  division: string;
+  activity_type: StaffActivityType;
+  channel_name?: string;
+  summary: string;
+  date_wib: string;
+}): void {
+  db.prepare(
+    `INSERT INTO staff_activity_logs (
+      discord_user_id, username, display_name, division,
+      activity_type, channel_name, summary, date_wib
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    data.discord_user_id,
+    data.username,
+    data.display_name,
+    data.division,
+    data.activity_type,
+    data.channel_name || '',
+    data.summary.slice(0, 220),
+    data.date_wib
+  );
+
+  // Keep table lightweight (latest 1000 activity entries)
+  db.prepare(
+    'DELETE FROM staff_activity_logs WHERE id NOT IN (SELECT id FROM staff_activity_logs ORDER BY id DESC LIMIT 1000)'
+  ).run();
+}
+
+export function listStaffActivityLogs(filter?: {
+  userId?: string;
+  type?: string;
+  limit?: number;
+}): StaffActivityLog[] {
+  const clauses: string[] = [];
+  const args: Array<string | number> = [];
+
+  if (filter?.userId && filter.userId !== 'all') {
+    clauses.push('discord_user_id = ?');
+    args.push(filter.userId);
+  }
+  if (filter?.type && filter.type !== 'all') {
+    clauses.push('activity_type = ?');
+    args.push(filter.type);
+  }
+
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  args.push(filter?.limit || 150);
+
+  return db
+    .prepare(`SELECT * FROM staff_activity_logs ${where} ORDER BY id DESC LIMIT ?`)
+    .all(...args) as unknown as StaffActivityLog[];
+}
+
+export function getTodayStaffChecklist(dateWib: string) {
+  const profiles = listStaffProfiles();
+  const todayStats = db
+    .prepare('SELECT * FROM staff_daily_stats WHERE date_wib = ?')
+    .all(dateWib) as unknown as StaffDailyStat[];
+  const byUid = new Map<string, StaffDailyStat>();
+  for (const s of todayStats) byUid.set(s.discord_user_id, s);
+
+  return profiles.map((p) => {
+    const s = byUid.get(p.discord_user_id);
+    const generalMessages = s?.general_messages || 0;
+    const voiceMinutes = s?.voice_minutes || 0;
+    const prGreets = s?.pr_new_member_greets || 0;
+    const prRevivals = s?.pr_revivals || 0;
+    const modActions =
+      (s?.mod_timeouts || 0) + (s?.mod_kicks || 0) + (s?.mod_bans || 0) + (s?.mod_logs || 0);
+    const divisionTasks = s?.division_tasks || 0;
+
+    return {
+      discord_user_id: p.discord_user_id,
+      username: p.username,
+      display_name: p.display_name,
+      division: p.division,
+      is_on_leave: p.is_on_leave,
+      last_active_at: p.last_active_at,
+      chatted_today: generalMessages > 0,
+      greeted_today: prGreets > 0,
+      voiced_today: voiceMinutes > 0,
+      general_messages: generalMessages,
+      voice_minutes: voiceMinutes,
+      pr_new_member_greets: prGreets,
+      pr_revivals: prRevivals,
+      mod_actions: modActions,
+      division_tasks: divisionTasks,
+    };
+  });
 }
