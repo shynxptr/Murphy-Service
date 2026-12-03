@@ -15,17 +15,21 @@ import {
   listCustomRoles,
   logAudit,
   saveCustomRoleSettings,
+  updateCustomRoleMaxShares,
   upsertCustomRole,
 } from '../db.js';
+import { listGuildRolesAndChannels } from '../staffTracker.js';
 import type { CustomRoleSettings } from '../types.js';
 
 export const customRolesRouter = Router();
 customRolesRouter.use(requireAuth);
 
-customRolesRouter.get('/', (_req, res) => {
+customRolesRouter.get('/', async (_req, res) => {
+  const guildMeta = await listGuildRolesAndChannels(discordClient);
   res.json({
     roles: listCustomRoles(),
     settings: getCustomRoleSettings(),
+    guildRoles: guildMeta.roles,
   });
 });
 
@@ -38,6 +42,12 @@ customRolesRouter.put('/settings', requireRole('superadmin'), (req: Authenticate
     defaultMaxShares: Number.isFinite(Number(body.defaultMaxShares))
       ? Math.max(0, Math.min(50, Number(body.defaultMaxShares)))
       : current.defaultMaxShares,
+    donorRoleIds: Array.isArray(body.donorRoleIds)
+      ? body.donorRoleIds.map(String).filter(Boolean)
+      : current.donorRoleIds,
+    donorDefaultMaxShares: Number.isFinite(Number(body.donorDefaultMaxShares))
+      ? Math.max(0, Math.min(50, Number(body.donorDefaultMaxShares)))
+      : current.donorDefaultMaxShares,
     allowHoist: body.allowHoist !== undefined ? Boolean(body.allowHoist) : current.allowHoist,
   });
 
@@ -47,10 +57,30 @@ customRolesRouter.put('/settings', requireRole('superadmin'), (req: Authenticate
     admin_role: req.user!.role,
     action: 'settings_update',
     target: 'Custom Role (/mrole)',
-    details: `Aktif: ${updated.enabled}, MaxShare: ${updated.defaultMaxShares}, Hoist: ${updated.allowHoist}`,
+    details: `Aktif: ${updated.enabled}, MaxShare: ${updated.defaultMaxShares}, DonorRoles: ${updated.donorRoleIds.length}, DonorSlot: ${updated.donorDefaultMaxShares}`,
   });
 
   res.json({ settings: updated });
+});
+
+// Admin sets custom Share Slot count for any member (Booster / Donor / Grant)
+customRolesRouter.patch('/:userId/slots', (req: AuthenticatedRequest, res) => {
+  const userId = String(req.params.userId || '').trim();
+  const maxShares = Math.max(0, Math.min(50, Number(req.body.max_shares ?? 10)));
+  const updated = updateCustomRoleMaxShares(userId, maxShares);
+  if (!updated) {
+    res.status(404).json({ error: 'Data Custom Role tidak ditemukan.' });
+    return;
+  }
+  logAudit({
+    admin_username: req.user!.username,
+    admin_name: req.user!.name,
+    admin_role: req.user!.role,
+    action: 'custom_role_slots',
+    target: `${updated.discord_username || userId}`,
+    details: `Ubah kuota Share menjadi ${maxShares} slot`,
+  });
+  res.json({ role: updated });
 });
 
 // Grant Custom Role access (for giveaway winners / VIP / non-boosters)

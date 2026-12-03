@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Gift, Palette, Save, Trash2, X } from 'lucide-react';
+import { Gift, Heart, Palette, Pencil, Save, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../api';
 import type {
   AuthUser,
@@ -14,8 +14,14 @@ interface Props {
 
 export function CustomRolesView({ user }: Props) {
   const [roles, setRoles] = useState<CustomRoleRecord[]>([]);
+  const [guildRoles, setGuildRoles] = useState<Array<{ id: string; name: string }>>([]);
   const [settings, setSettings] = useState<CustomRoleSettings | null>(null);
   const [savedMsg, setSavedMsg] = useState('');
+
+  // Slot editor modal
+  const [editingSlot, setEditingSlot] = useState<CustomRoleRecord | null>(null);
+  const [slotValue, setSlotValue] = useState(5);
+  const [slotSaving, setSlotSaving] = useState(false);
 
   // Grant Modal
   const [showGrant, setShowGrant] = useState(false);
@@ -32,12 +38,48 @@ export function CustomRolesView({ user }: Props) {
   const isSuperAdmin = user.role === 'superadmin';
 
   async function load() {
-    const res = await apiFetch<{ roles: CustomRoleRecord[]; settings: CustomRoleSettings }>(
-      '/api/custom-roles'
-    );
+    const res = await apiFetch<{
+      roles: CustomRoleRecord[];
+      settings: CustomRoleSettings;
+      guildRoles?: Array<{ id: string; name: string }>;
+    }>('/api/custom-roles');
     setRoles(res.roles);
-    setSettings(res.settings);
+    setSettings({
+      ...res.settings,
+      donorRoleIds: res.settings.donorRoleIds || [],
+      donorDefaultMaxShares: res.settings.donorDefaultMaxShares ?? 5,
+    });
+    setGuildRoles(res.guildRoles || []);
     setMaxShares(res.settings.defaultMaxShares);
+  }
+
+  function toggleDonorRole(roleId: string) {
+    if (!settings || !isSuperAdmin) return;
+    const exists = settings.donorRoleIds.includes(roleId);
+    setSettings({
+      ...settings,
+      donorRoleIds: exists
+        ? settings.donorRoleIds.filter((id) => id !== roleId)
+        : [...settings.donorRoleIds, roleId],
+    });
+  }
+
+  async function handleSaveSlot(e: FormEvent) {
+    e.preventDefault();
+    if (!editingSlot) return;
+    setSlotSaving(true);
+    try {
+      await apiFetch(`/api/custom-roles/${editingSlot.discord_user_id}/slots`, {
+        method: 'PATCH',
+        body: JSON.stringify({ max_shares: slotValue }),
+      });
+      setEditingSlot(null);
+      setSavedMsg(`Kuota share ${editingSlot.discord_username || editingSlot.discord_user_id} diubah menjadi ${slotValue} slot!`);
+      setTimeout(() => setSavedMsg(''), 3000);
+      await load();
+    } finally {
+      setSlotSaving(false);
+    }
   }
 
   useEffect(() => {
@@ -112,7 +154,7 @@ export function CustomRolesView({ user }: Props) {
             Custom Role Booster & Benefit (/mrole)
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Otomatis aktif untuk <strong>Server Booster Discord</strong> (terhapus otomatis saat berhenti boost) dan penerima benefit dari Humas.
+            Otomatis aktif untuk <strong>Server Booster</strong>, pemegang <strong>Role Donatur</strong> (terhapus otomatis jika role dicabut/berhenti boost), dan penerima benefit dari Humas.
           </p>
         </div>
 
@@ -158,9 +200,9 @@ export function CustomRolesView({ user }: Props) {
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-3 gap-3 items-end">
+          <div className="grid sm:grid-cols-4 gap-3 items-end">
             <div>
-              <label className="text-xs text-slate-400 block mb-1">Kuota Share Teman Default</label>
+              <label className="text-xs text-slate-400 block mb-1">Slot Share Booster</label>
               <input
                 type="number"
                 min={0}
@@ -174,14 +216,28 @@ export function CustomRolesView({ user }: Props) {
               />
             </div>
             <div>
+              <label className="text-xs text-slate-400 block mb-1">Slot Share Donatur Default</label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                disabled={!isSuperAdmin}
+                value={settings.donorDefaultMaxShares}
+                onChange={(e) =>
+                  setSettings({ ...settings, donorDefaultMaxShares: Number(e.target.value) })
+                }
+                className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+              />
+            </div>
+            <div>
               <label className="text-xs text-slate-400 block mb-1">
-                Anchor Role ID (Opsional — posisi role ditaruh di bawah role ini)
+                Anchor Role ID (Opsional)
               </label>
               <input
                 disabled={!isSuperAdmin}
                 value={settings.anchorRoleId}
                 onChange={(e) => setSettings({ ...settings, anchorRoleId: e.target.value })}
-                placeholder="Kosongkan = tepat di bawah role tertinggi Bot"
+                placeholder="Kosong = tepat di bawah bot"
                 className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
               />
             </div>
@@ -195,6 +251,46 @@ export function CustomRolesView({ user }: Props) {
               </button>
             )}
           </div>
+
+          {/* Role Donatur Picker */}
+          <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs text-slate-300 font-medium flex items-center gap-1.5">
+                <Heart className="w-3.5 h-3.5 text-amber-400" />
+                Role Donatur (Otomatis Dapat Akses /mrole — Bisa Pilih &gt;1)
+              </label>
+              <span className="text-[11px] text-slate-500">
+                {settings.donorRoleIds.length} role dipilih
+              </span>
+            </div>
+            {guildRoles.length === 0 ? (
+              <p className="text-[11px] text-slate-500">
+                Daftar role Discord belum termuat (pastikan bot online).
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2 rounded-lg bg-slate-950 border border-slate-800">
+                {guildRoles.map((gr) => {
+                  const active = settings.donorRoleIds.includes(gr.id);
+                  return (
+                    <button
+                      key={gr.id}
+                      type="button"
+                      disabled={!isSuperAdmin}
+                      onClick={() => toggleDonorRole(gr.id)}
+                      className={`px-2 py-1 rounded-md text-[11px] transition cursor-pointer disabled:cursor-default ${
+                        active
+                          ? 'bg-amber-500/25 border border-amber-500/50 text-amber-200 font-medium'
+                          : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {active ? '✓ ' : ''}@{gr.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {savedMsg && <p className="text-xs text-emerald-400">{savedMsg}</p>}
         </form>
       )}
@@ -231,10 +327,16 @@ export function CustomRolesView({ user }: Props) {
                     className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
                       r.source === 'booster'
                         ? 'bg-pink-500/20 text-pink-300'
+                        : r.source === 'donor'
+                        ? 'bg-amber-500/20 text-amber-300'
                         : 'bg-indigo-500/20 text-indigo-300'
                     }`}
                   >
-                    {r.source === 'booster' ? '💎 Server Booster' : '🎁 Benefit Humas'}
+                    {r.source === 'booster'
+                      ? '💎 Server Booster'
+                      : r.source === 'donor'
+                      ? '💖 Donatur'
+                      : '🎁 Benefit Humas'}
                   </span>
                 </td>
                 <td className="p-3 text-slate-200 font-medium">
@@ -252,7 +354,21 @@ export function CustomRolesView({ user }: Props) {
                   </div>
                 </td>
                 <td className="p-3 text-slate-300">
-                  {r.shared_with.length} / {r.max_shares}
+                  <div className="flex items-center gap-2">
+                    <span>
+                      {r.shared_with.length} / {r.max_shares}
+                    </span>
+                    <button
+                      onClick={() => {
+                        setEditingSlot(r);
+                        setSlotValue(r.max_shares);
+                      }}
+                      className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-indigo-300 cursor-pointer"
+                      title="Atur Kuota Slot Share"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  </div>
                 </td>
                 {isSuperAdmin && (
                   <td className="p-3 text-right">
@@ -270,6 +386,62 @@ export function CustomRolesView({ user }: Props) {
           </tbody>
         </table>
       </div>
+
+      {/* Edit Slot Modal */}
+      {editingSlot && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveSlot}
+            className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-white text-sm">
+                Atur Slot Share — {editingSlot.discord_username || editingSlot.discord_user_id}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingSlot(null)}
+                className="cursor-pointer"
+              >
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">
+                Maksimal Slot Share ke Teman (0 - 50)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                required
+                value={slotValue}
+                onChange={(e) => setSlotValue(Number(e.target.value))}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Saat ini terpakai: {editingSlot.shared_with.length} teman.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingSlot(null)}
+                className="px-3 py-2 text-xs text-slate-300 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={slotSaving}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium cursor-pointer"
+              >
+                {slotSaving ? 'Menyimpan...' : 'Simpan Slot'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Grant Modal */}
       {showGrant && (

@@ -725,6 +725,13 @@ export function getMessages(conversationId: number, limit = 150): ChatMessage[] 
   return rows.map(mapMessageRow);
 }
 
+export function getMessageById(id: number): ChatMessage | undefined {
+  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as unknown as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapMessageRow(row) : undefined;
+}
+
 // ---- Partners ----
 
 function mapPartnerRow(row: Record<string, unknown>): Partner {
@@ -1342,6 +1349,8 @@ const defaultCustomRoleSettings: CustomRoleSettings = {
   enabled: true,
   anchorRoleId: '',
   defaultMaxShares: 10,
+  donorRoleIds: [],
+  donorDefaultMaxShares: 5,
   allowHoist: false,
 };
 
@@ -1351,7 +1360,9 @@ export function getCustomRoleSettings(): CustomRoleSettings {
     | undefined;
   if (!row) return defaultCustomRoleSettings;
   try {
-    return { ...defaultCustomRoleSettings, ...JSON.parse(row.value) };
+    const parsed = { ...defaultCustomRoleSettings, ...JSON.parse(row.value) } as CustomRoleSettings;
+    if (!Array.isArray(parsed.donorRoleIds)) parsed.donorRoleIds = [];
+    return parsed;
   } catch {
     return defaultCustomRoleSettings;
   }
@@ -1382,7 +1393,12 @@ function mapCustomRoleRow(row: Record<string, unknown>): CustomRoleRecord {
     discord_user_id: String(row.discord_user_id),
     discord_username: String(row.discord_username || ''),
     role_id: row.role_id ? String(row.role_id) : null,
-    source: row.source === 'admin_grant' ? 'admin_grant' : 'booster',
+    source:
+      row.source === 'admin_grant'
+        ? 'admin_grant'
+        : row.source === 'donor'
+        ? 'donor'
+        : 'booster',
     name: String(row.name || ''),
     color: String(row.color || '#CECECE'),
     side_color: row.side_color ? String(row.side_color) : null,
@@ -1416,7 +1432,7 @@ export function upsertCustomRole(data: {
   discord_user_id: string;
   discord_username?: string;
   role_id?: string | null;
-  source?: 'booster' | 'admin_grant';
+  source?: 'booster' | 'donor' | 'admin_grant';
   name?: string;
   color?: string;
   side_color?: string | null;
@@ -1501,6 +1517,16 @@ export function appendCustomRoleHistory(discordUserId: string, action: string): 
 
 export function deleteCustomRoleByUserId(discordUserId: string): void {
   db.prepare('DELETE FROM custom_roles WHERE discord_user_id = ?').run(discordUserId);
+}
+
+export function updateCustomRoleMaxShares(
+  discordUserId: string,
+  maxShares: number
+): CustomRoleRecord | undefined {
+  db.prepare(
+    "UPDATE custom_roles SET max_shares = ?, updated_at = datetime('now') WHERE discord_user_id = ?"
+  ).run(maxShares, discordUserId);
+  return getCustomRoleByUserId(discordUserId);
 }
 
 // ---- Overview Dashboard Stats ----

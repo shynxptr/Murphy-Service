@@ -241,12 +241,21 @@ export function isMemberBooster(member: GuildMember | null | undefined): boolean
   return Boolean(member.premiumSince);
 }
 
+export function isMemberDonor(member: GuildMember | null | undefined): boolean {
+  if (!member) return false;
+  const cfg = getCustomRoleSettings();
+  return cfg.donorRoleIds.some((rid) => member.roles.cache.has(rid));
+}
+
 export function isEligibleForCustomRole(
   member: GuildMember | null | undefined,
   existingRecord?: CustomRoleRecord
-): { eligible: boolean; source: 'booster' | 'admin_grant' | null } {
+): { eligible: boolean; source: 'booster' | 'donor' | 'admin_grant' | null } {
   if (existingRecord?.source === 'admin_grant') {
     return { eligible: true, source: 'admin_grant' };
+  }
+  if (isMemberDonor(member)) {
+    return { eligible: true, source: 'donor' };
   }
   if (isMemberBooster(member)) {
     return { eligible: true, source: 'booster' };
@@ -287,11 +296,17 @@ export async function buildCustomRoleInfoPayload(
 
   // No active custom role yet
   if (!record || !role) {
+    const defaultSlots =
+      record?.max_shares ??
+      (eligibility.source === 'donor' ? cfg.donorDefaultMaxShares : cfg.defaultMaxShares);
+
     const statusLine = eligibility.eligible
-      ? eligibility.source === 'booster'
+      ? eligibility.source === 'donor'
+        ? '💖 Status: **Role Donatur Aktif** — kamu berhak membuat Custom Role (slot share diatur oleh Admin)!'
+        : eligibility.source === 'booster'
         ? '💎 Status: **Server Booster Aktif** — kamu berhak membuat Custom Role gratis selama masa boost!'
         : '🎁 Status: **Akses Benefit Humas Aktif** — kamu berhak membuat Custom Role!'
-      : '🔒 Fitur Custom Role ini khusus untuk **Server Booster** atau penerima **Benefit dari Tim Humas**.';
+      : '🔒 Fitur Custom Role ini khusus untuk **Server Booster**, **Donatur**, atau penerima **Benefit dari Tim Humas**.';
 
     const embed = new EmbedBuilder()
       .setColor(0x2b2d31)
@@ -303,8 +318,8 @@ export async function buildCustomRoleInfoPayload(
           statusLine,
           '',
           `> 🎨 **Kustomisasi:** Nama, 1/2 Warna Gradasi, Icon, Banner, Deskripsi`,
-          `> 🤝 **Kuota Share Teman:** Hingga **${record?.max_shares ?? cfg.defaultMaxShares} orang**`,
-          `> ⏳ **Durasi:** Mengikuti status **Server Booster** otomatis dari Discord`,
+          `> 🤝 **Kuota Share Teman:** Hingga **${defaultSlots} orang**`,
+          `> ⏳ **Durasi:** Mengikuti status **Server Booster / Role Donatur**`,
           `> ⚡ **Shortcut:** \`/mrole\`, \`!mrole\`, \`!mcolor\`, \`!micon\`, \`!mname\`, \`!mshare\``,
         ].join('\n')
       );
@@ -339,7 +354,9 @@ export async function buildCustomRoleInfoPayload(
   const memberCount = Math.max(role.members.size, (isEquipped ? 1 : 0) + sharedCount);
   const createdSec = Math.floor(new Date(record.created_at + 'Z').getTime() / 1000);
   const durationLabel =
-    record.source === 'booster'
+    record.source === 'donor'
+      ? '💖 **Donatur** (selama Role Donatur aktif)'
+      : record.source === 'booster'
       ? '💎 Otomatis selama **Server Booster** aktif'
       : '🎁 **Benefit Humas** (dikelola admin)';
 
@@ -557,6 +574,9 @@ export async function handleCustomRoleInteraction(interaction: Interaction): Pro
         await member.roles.add(createdRole);
       }
 
+      const defaultSlotsForSource =
+        eligibility.source === 'donor' ? cfg.donorDefaultMaxShares : cfg.defaultMaxShares;
+
       upsertCustomRole({
         discord_user_id: ownerId,
         discord_username: interaction.user.username,
@@ -565,8 +585,8 @@ export async function handleCustomRoleInteraction(interaction: Interaction): Pro
         name: rawName,
         color: primaryHex,
         side_color: sideHex,
-        description: rawDesc || 'Custom Role eksklusif Booster & Benefit Server.',
-        max_shares: existingRecord?.max_shares ?? cfg.defaultMaxShares,
+        description: rawDesc || 'Custom Role eksklusif Booster, Donatur & Benefit Server.',
+        max_shares: existingRecord?.max_shares ?? defaultSlotsForSource,
         shared_with: [],
         history: [{ action: `Created role (${primaryHex})`, timestamp: Date.now() }],
       });
@@ -1266,42 +1286,79 @@ export async function handleCustomRolePrefixCommand(message: Message): Promise<b
   return false;
 }
 
-// Auto-cleanup when a Server Booster stops boosting
+// Auto-cleanup when a Server Booster stops boosting OR Donor loses Donor Role
 export async function handleBoosterStatusChange(
   oldMember: GuildMember,
   newMember: GuildMember
 ): Promise<void> {
-  if (!oldMember.premiumSince || newMember.premiumSince) return;
-
   const record = getCustomRoleByUserId(newMember.id);
-  if (!record || record.source !== 'booster') return;
+  if (!record) return;
 
-  if (record.role_id) {
-    const role =
-      newMember.guild.roles.cache.get(record.role_id) ||
-      (await newMember.guild.roles.fetch(record.role_id).catch(() => null));
-    if (role) {
-      await role.delete('Server Boost berakhir — Custom Role Booster dihapus otomatis').catch(() => {});
+  const lostBoost = Boolean(oldMember.premiumSince) && !newMember.premiumSince;
+  const isNowDonor = isMemberDonor(newMember);
+  const isNowBooster = isMemberBooster(newMember);
+
+  // Case 1: Booster stopped boosting (and is not a donor)
+  if (record.source === 'booster' && lostBoost && !isNowDonor) {
+    if (record.role_id) {
+      const role =
+        newMember.guild.roles.cache.get(record.role_id) ||
+        (await newMember.guild.roles.fetch(record.role_id).catch(() => null));
+      if (role) {
+        await role.delete('Server Boost berakhir — Custom Role Booster dihapus otomatis').catch(() => {});
+      }
     }
+    deleteCustomRoleByUserId(newMember.id);
+
+    try {
+      await newMember.user.send({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xf47fff)
+            .setTitle('💎 Masa Boost Berakhir — Custom Role Dihapus')
+            .setDescription(
+              `Terima kasih banyak sudah pernah mendukung **${newMember.guild.name}** dengan Server Boost! 💖\n\nKarena masa boost telah berakhir, Custom Role **${record.name}** telah dihapus otomatis. Jika kamu boost kembali di lain waktu, kamu bisa langsung membuat Custom Role baru lewat \`/mrole\`!`
+            )
+            .setFooter({ text: 'Tim Humas' })
+            .setTimestamp(),
+        ],
+      });
+    } catch {
+      // Ignore
+    }
+    return;
   }
 
-  deleteCustomRoleByUserId(newMember.id);
+  // Case 2: Donor lost Donor Role (and is not a booster)
+  const cfg = getCustomRoleSettings();
+  const wasDonor = cfg.donorRoleIds.some((rid) => oldMember.roles.cache.has(rid));
+  if (record.source === 'donor' && wasDonor && !isNowDonor && !isNowBooster) {
+    if (record.role_id) {
+      const role =
+        newMember.guild.roles.cache.get(record.role_id) ||
+        (await newMember.guild.roles.fetch(record.role_id).catch(() => null));
+      if (role) {
+        await role.delete('Role Donatur dicabut — Custom Role Donatur dihapus otomatis').catch(() => {});
+      }
+    }
+    deleteCustomRoleByUserId(newMember.id);
 
-  try {
-    await newMember.user.send({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0xf47fff)
-          .setTitle('💎 Masa Boost Berakhir — Custom Role Dihapus')
-          .setDescription(
-            `Terima kasih banyak sudah pernah mendukung **${newMember.guild.name}** dengan Server Boost! 💖\n\nKarena masa boost telah berakhir, Custom Role **${record.name}** telah dihapus otomatis. Jika kamu boost kembali di lain waktu, kamu bisa langsung membuat Custom Role baru lewat \`/mrole\`!`
-          )
-          .setFooter({ text: 'Tim Humas' })
-          .setTimestamp(),
-      ],
-    });
-  } catch {
-    // Ignore if user DMs are closed
+    try {
+      await newMember.user.send({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xec4899)
+            .setTitle('💖 Masa Role Donatur Berakhir — Custom Role Dihapus')
+            .setDescription(
+              `Terima kasih banyak atas dukunganmu untuk **${newMember.guild.name}**! Karena Role Donatur sudah berakhir/dicabut, Custom Role **${record.name}** telah dihapus otomatis.`
+            )
+            .setFooter({ text: 'Tim Humas' })
+            .setTimestamp(),
+        ],
+      });
+    } catch {
+      // Ignore
+    }
   }
 }
 

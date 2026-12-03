@@ -206,6 +206,8 @@ export interface CustomRoleSettings {
   enabled: boolean;
   anchorRoleId: string;
   defaultMaxShares: number;
+  donorRoleIds: string[];
+  donorDefaultMaxShares: number;
   allowHoist: boolean;
 }
 
@@ -219,7 +221,7 @@ export interface CustomRoleRecord {
   discord_user_id: string;
   discord_username: string;
   role_id: string | null;
-  source: 'booster' | 'admin_grant';
+  source: 'booster' | 'donor' | 'admin_grant';
   name: string;
   color: string;
   side_color: string | null;

@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import {
   Image as ImageIcon,
   Info,
   Lock,
+  Megaphone,
   MessageSquarePlus,
   Package,
   Palette,
@@ -33,6 +35,7 @@ import type {
   Conversation,
   ConversationCategory,
   ConversationStatus,
+  GuildChannelOption,
   GuildMemberOption,
   MessageTemplate,
   Partner,
@@ -70,9 +73,11 @@ function isNeedsFollowUp(c: Conversation): boolean {
 const MessageBubble = memo(function MessageBubble({
   m,
   onZoom,
+  onForward,
 }: {
   m: ChatMessage;
   onZoom: (url: string) => void;
+  onForward?: (m: ChatMessage) => void;
 }) {
   const isAdmin = m.sender_type === 'admin';
   const isNote = m.sender_type === 'internal_note';
@@ -135,14 +140,27 @@ const MessageBubble = memo(function MessageBubble({
           </div>
         )}
       </div>
-      <span className="text-[10px] text-slate-500 mt-1 px-1">
-        {isAdmin || isNote ? `Oleh ${m.sender_name}` : m.sender_name} •{' '}
-        {new Date(m.created_at + 'Z').toLocaleTimeString('id-ID', {
-          hour: '2-digit',
-          minute: '2-digit',
-        })}
-        {m.delivery_channel === 'thread' ? ' • Thread' : ''}
-      </span>
+      <div className="flex items-center gap-2 mt-1 px-1">
+        <span className="text-[10px] text-slate-500">
+          {isAdmin || isNote ? `Oleh ${m.sender_name}` : m.sender_name} •{' '}
+          {new Date(m.created_at + 'Z').toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+          {m.delivery_channel === 'thread' ? ' • Thread' : ''}
+        </span>
+        {!isNote && onForward && (
+          <button
+            type="button"
+            onClick={() => onForward(m)}
+            className="text-[10px] text-indigo-400/80 hover:text-indigo-300 flex items-center gap-0.5 cursor-pointer"
+            title="Teruskan pesan ini ke channel Discord sebagai Embed"
+          >
+            <Megaphone className="w-2.5 h-2.5" />
+            Teruskan
+          </button>
+        )}
+      </div>
     </div>
   );
 });
@@ -178,6 +196,22 @@ export function InboxView({ user, initialConversationId }: Props) {
   const [warnLevel, setWarnLevel] = useState(1);
   const [warnReason, setWarnReason] = useState('');
   const [warnLoading, setWarnLoading] = useState(false);
+
+  // Forward DM to Discord Channel modal
+  const [channels, setChannels] = useState<GuildChannelOption[]>([]);
+  const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
+  const [forwardChannelId, setForwardChannelId] = useState('');
+  const [forwardTitle, setForwardTitle] = useState('');
+  const [forwardContent, setForwardContent] = useState('');
+  const [forwardUseEmbed, setForwardUseEmbed] = useState(true);
+  const [forwardColor, setForwardColor] = useState('#6366f1');
+  const [forwardIncludeAtt, setForwardIncludeAtt] = useState(true);
+  const [forwardLoading, setForwardLoading] = useState(false);
+
+  const activeConvRef = useRef<Conversation | null>(null);
+  activeConvRef.current = activeConv;
+  const channelsRef = useRef<GuildChannelOption[]>([]);
+  channelsRef.current = channels;
 
   // New Chat modal
   const [showNewChat, setShowNewChat] = useState(false);
@@ -478,6 +512,56 @@ export function InboxView({ user, initialConversationId }: Props) {
     });
     setStatusBanner('Berhasil disimpan ke daftar Quick Chat!');
     setTimeout(() => setStatusBanner(''), 2500);
+  }
+
+  const openForwardModal = useCallback((m: ChatMessage) => {
+    const conv = activeConvRef.current;
+    setForwardMsg(m);
+    setForwardTitle(`📢 Info Event — ${conv?.discord_username || 'Partner'}`);
+    setForwardContent(m.content || '');
+    setForwardUseEmbed(true);
+    setForwardColor('#6366f1');
+    setForwardIncludeAtt(m.attachments.length > 0);
+    if (channelsRef.current.length === 0) {
+      apiFetch<{ channels: GuildChannelOption[] }>('/api/channels')
+        .then((res) => {
+          setChannels(res.channels);
+          if (res.channels.length > 0) {
+            setForwardChannelId((prev) => prev || res.channels[0].id);
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  async function handleForwardSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!activeConv || !forwardMsg || !forwardChannelId) return;
+    setForwardLoading(true);
+    try {
+      const res = await apiFetch<{ channelName: string }>(
+        `/api/conversations/${activeConv.id}/forward`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            channel_id: forwardChannelId,
+            message_id: forwardMsg.id,
+            content: forwardContent,
+            use_embed: forwardUseEmbed,
+            embed_title: forwardTitle,
+            embed_color: forwardColor,
+            include_attachments: forwardIncludeAtt,
+          }),
+        }
+      );
+      setForwardMsg(null);
+      setStatusBanner(`✅ Pesan berhasil diteruskan ke #${res.channelName}!`);
+      setTimeout(() => setStatusBanner(''), 4000);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : 'Gagal meneruskan pesan ke channel.');
+    } finally {
+      setForwardLoading(false);
+    }
   }
 
   const infoPanelContent = activeConv && (
@@ -825,7 +909,12 @@ export function InboxView({ user, initialConversationId }: Props) {
             {/* Messages */}
             <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-3 space-y-2.5">
               {messages.map((m) => (
-                <MessageBubble key={m.id} m={m} onZoom={setLightboxUrl} />
+                <MessageBubble
+                  key={m.id}
+                  m={m}
+                  onZoom={setLightboxUrl}
+                  onForward={openForwardModal}
+                />
               ))}
               <div ref={bottomRef} />
             </div>
@@ -1010,6 +1099,119 @@ export function InboxView({ user, initialConversationId }: Props) {
           className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4 cursor-zoom-out"
         >
           <img src={lightboxUrl} alt="" className="max-w-full max-h-full rounded-xl" />
+        </div>
+      )}
+
+      {/* Forward to Channel Modal */}
+      {forwardMsg && activeConv && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleForwardSubmit}
+            className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 max-h-[90dvh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-white text-sm flex items-center gap-1.5">
+                <Megaphone className="w-4 h-4 text-indigo-400" />
+                Teruskan DM ke Channel Discord
+              </h3>
+              <button type="button" onClick={() => setForwardMsg(null)} className="cursor-pointer">
+                <X className="w-4 h-4 text-slate-400" />
+              </button>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Channel Tujuan *</label>
+              <select
+                required
+                value={forwardChannelId}
+                onChange={(e) => setForwardChannelId(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+              >
+                <option value="">-- Pilih Channel Server --</option>
+                {channels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    #{ch.name} {ch.parentName ? `(${ch.parentName})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-200">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={forwardUseEmbed}
+                  onChange={(e) => setForwardUseEmbed(e.target.checked)}
+                />
+                Kirim sebagai Embed Cantik
+              </label>
+              {forwardUseEmbed && (
+                <label className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Warna:</span>
+                  <input
+                    type="color"
+                    value={forwardColor}
+                    onChange={(e) => setForwardColor(e.target.value)}
+                    className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
+                  />
+                </label>
+              )}
+            </div>
+
+            {forwardUseEmbed && (
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Judul Embed</label>
+                <input
+                  value={forwardTitle}
+                  onChange={(e) => setForwardTitle(e.target.value)}
+                  placeholder="Contoh: 📢 Info Event Partnership"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">Isi Pesan (Bisa Diedit)</label>
+              <textarea
+                rows={5}
+                value={forwardContent}
+                onChange={(e) => setForwardContent(e.target.value)}
+                placeholder="Isi pengumuman / detail event..."
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+              />
+            </div>
+
+            {forwardMsg.attachments.length > 0 && (
+              <label className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={forwardIncludeAtt}
+                  onChange={(e) => setForwardIncludeAtt(e.target.checked)}
+                />
+                <span>
+                  Sertakan {forwardMsg.attachments.length} lampiran/poster dari DM ini
+                </span>
+              </label>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setForwardMsg(null)}
+                className="px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={forwardLoading || !forwardChannelId}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {forwardLoading ? 'Mengirim...' : 'Kirim ke Channel'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

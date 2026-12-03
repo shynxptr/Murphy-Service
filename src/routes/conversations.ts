@@ -6,10 +6,12 @@ import { EmbedBuilder } from 'discord.js';
 import { requireAuth, type AuthenticatedRequest } from '../auth.js';
 import { config } from '../config.js';
 import {
+  addChannelPost,
   addMessage,
   findPartnersByPicId,
   getConversationById,
   getMediaKit,
+  getMessageById,
   getMessages,
   listConversations,
   listWarnings,
@@ -20,6 +22,7 @@ import {
 import {
   createFallbackPrivateThread,
   searchGuildMembers,
+  sendMessageToChannel,
   sendMessageToDiscord,
 } from '../bot.js';
 import { emitConversationUpdated, emitNewMessage } from '../realtime.js';
@@ -327,5 +330,84 @@ conversationsRouter.post('/:id/send-mediakit', async (req: AuthenticatedRequest,
       return;
     }
     res.status(500).json({ error: msg });
+  }
+});
+
+// Forward a DM message (e.g. Partner Event Announcement + Poster) to any Discord channel as Embed
+conversationsRouter.post('/:id/forward', async (req: AuthenticatedRequest, res) => {
+  const convId = Number(req.params.id);
+  const conv = getConversationById(convId);
+  if (!conv) {
+    res.status(404).json({ error: 'Obrolan tidak ditemukan.' });
+    return;
+  }
+
+  const {
+    channel_id,
+    message_id,
+    content,
+    use_embed = true,
+    embed_title = '',
+    embed_color = '#6366f1',
+    include_attachments = true,
+  } = req.body as {
+    channel_id?: string;
+    message_id?: number;
+    content?: string;
+    use_embed?: boolean;
+    embed_title?: string;
+    embed_color?: string;
+    include_attachments?: boolean;
+  };
+
+  if (!channel_id?.trim()) {
+    res.status(400).json({ error: 'Pilih channel tujuan terlebih dahulu.' });
+    return;
+  }
+
+  const sourceMsg = message_id ? getMessageById(Number(message_id)) : undefined;
+  const finalContent = (content !== undefined ? content : sourceMsg?.content || '').trim();
+  const attachments =
+    include_attachments && sourceMsg?.attachments?.length ? sourceMsg.attachments : [];
+
+  if (!finalContent && attachments.length === 0) {
+    res.status(400).json({ error: 'Isi pesan atau lampiran tidak boleh kosong.' });
+    return;
+  }
+
+  try {
+    const sent = await sendMessageToChannel({
+      channelId: channel_id.trim(),
+      content: finalContent,
+      useEmbed: Boolean(use_embed),
+      embedTitle: embed_title.trim() || undefined,
+      embedColor: embed_color,
+      attachments,
+    });
+
+    const post = addChannelPost({
+      channel_id: channel_id.trim(),
+      channel_name: sent.channelName,
+      embed_title: use_embed && embed_title.trim() ? embed_title.trim() : null,
+      content: finalContent,
+      attachments,
+      discord_message_id: sent.discordMessageId,
+      sent_by: req.user!.name,
+    });
+
+    logAudit({
+      admin_username: req.user!.username,
+      admin_name: req.user!.name,
+      admin_role: req.user!.role,
+      action: 'channel_forward',
+      target: `#${sent.channelName} (dari ${conv.discord_username})`,
+      details: (embed_title ? `[${embed_title}] ` : '') + finalContent.slice(0, 120),
+    });
+
+    res.status(201).json({ post, channelName: sent.channelName });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Gagal meneruskan pesan ke channel.',
+    });
   }
 });
