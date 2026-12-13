@@ -210,35 +210,45 @@ export async function executeModCaseOnDiscord(
     dmSent = false;
   }
 
-  // 2. Execute Native Discord Action
+  // 2. Execute Native Discord Action (gracefully handle role hierarchy / Admin / Owner 50013)
   let discordActionNote = 'Warning tercatat (tanpa timeout/kick/ban).';
   const targetMember = await guild.members.fetch(modCase.target_discord_id).catch(() => null);
 
-  if (modCase.action_type === 'timeout_1h' || modCase.action_type === 'timeout_24h') {
-    const ms = modCase.action_type === 'timeout_1h' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-    if (targetMember) {
-      await targetMember.timeout(ms, nativeReason);
-      discordActionNote = `Timeout ${modCase.action_type === 'timeout_1h' ? '1 Jam' : '24 Jam'} diterapkan.`;
-    } else {
-      discordActionNote = 'Member tidak berada di server (timeout dilewati, poin tetap dicatat).';
-    }
-  } else if (modCase.action_type === 'kick') {
-    if (targetMember) {
-      await targetMember.kick(nativeReason);
-      discordActionNote = 'Member berhasil di-Kick dari server.';
-    } else {
-      discordActionNote = 'Member sudah tidak berada di server.';
-    }
-  } else if (
-    modCase.action_type === 'temp_ban_7d' ||
-    modCase.action_type === 'temp_ban_14d' ||
-    modCase.action_type === 'perm_ban'
-  ) {
-    await guild.members.ban(modCase.target_discord_id, { reason: nativeReason });
-    discordActionNote =
+  try {
+    if (modCase.action_type === 'timeout_1h' || modCase.action_type === 'timeout_24h') {
+      const ms = modCase.action_type === 'timeout_1h' ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+      if (targetMember) {
+        await targetMember.timeout(ms, nativeReason);
+        discordActionNote = `Timeout ${modCase.action_type === 'timeout_1h' ? '1 Jam' : '24 Jam'} diterapkan.`;
+      } else {
+        discordActionNote = 'Member tidak berada di server (timeout dilewati, poin tetap dicatat).';
+      }
+    } else if (modCase.action_type === 'kick') {
+      if (targetMember) {
+        await targetMember.kick(nativeReason);
+        discordActionNote = 'Member berhasil di-Kick dari server.';
+      } else {
+        discordActionNote = 'Member sudah tidak berada di server.';
+      }
+    } else if (
+      modCase.action_type === 'temp_ban_7d' ||
+      modCase.action_type === 'temp_ban_14d' ||
       modCase.action_type === 'perm_ban'
-        ? 'Permanent Ban berhasil diterapkan.'
-        : `Temporary Ban (${modCase.action_type === 'temp_ban_14d' ? '14' : '7'} Hari) diterapkan (Auto-Unban aktif).`;
+    ) {
+      await guild.members.ban(modCase.target_discord_id, { reason: nativeReason });
+      discordActionNote =
+        modCase.action_type === 'perm_ban'
+          ? 'Permanent Ban berhasil diterapkan.'
+          : `Temporary Ban (${modCase.action_type === 'temp_ban_14d' ? '14' : '7'} Hari) diterapkan (Auto-Unban aktif).`;
+    }
+  } catch (err: unknown) {
+    const code = (err as { code?: number })?.code;
+    if (code === 50013) {
+      discordActionNote =
+        '⚠️ Gagal eksekusi di Discord (`Missing Permissions` — target adalah Server Owner, Administrator, atau role-nya di atas Bot). Poin tetap dicatat.';
+    } else {
+      discordActionNote = `⚠️ Gagal eksekusi di Discord (${err instanceof Error ? err.message : 'Error'}). Poin tetap dicatat.`;
+    }
   }
 
   // 3. Optional Public Warning template (1 Poin)
