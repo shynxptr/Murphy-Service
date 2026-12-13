@@ -735,7 +735,7 @@ export async function handleModToolsInteraction(interaction: Interaction): Promi
 
       const reasonInput = new TextInputBuilder()
         .setCustomId('reason')
-        .setLabel('Kronologi Singkat & Lokasi Kanal (Wajib)')
+        .setLabel('Kronologi & Lokasi Kanal (Wajib)')
         .setPlaceholder('Contoh: Melakukan VC stalking di #Voice-Lounge meski sudah ditegur')
         .setStyle(TextInputStyle.Paragraph)
         .setRequired(true)
@@ -743,7 +743,7 @@ export async function handleModToolsInteraction(interaction: Interaction): Promi
 
       const evidenceInput = new TextInputBuilder()
         .setCustomId('evidence')
-        .setLabel('Link Bukti / Screenshot / Message Link (Wajib)')
+        .setLabel('Link Bukti / Screenshot (Wajib)')
         .setPlaceholder('Tempel link pesan Discord atau link gambar screenshot bukti...')
         .setStyle(TextInputStyle.Short)
         .setRequired(true)
@@ -751,7 +751,7 @@ export async function handleModToolsInteraction(interaction: Interaction): Promi
 
       const publicWarnInput = new TextInputBuilder()
         .setCustomId('public_warn')
-        .setLabel('Kirim Teguran Ringan di Kanal Ini? (ya/tidak)')
+        .setLabel('Kirim Teguran Publik di Sini? (ya/tidak)')
         .setPlaceholder('Isi "ya" jika ingin bot kirim template teguran publik di channel ini')
         .setValue(actionType === 'warning' ? 'ya' : 'tidak')
         .setStyle(TextInputStyle.Short)
