@@ -22,6 +22,10 @@ import type {
   MediaKitSettings,
   MessageAttachment,
   MessageTemplate,
+  ModCaseRecord,
+  ModCaseStatus,
+  ModStaffEvalRecord,
+  ModToolsSettings,
   OfficeHoursSettings,
   Partner,
   QuickContact,
@@ -393,6 +397,47 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'alpha',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(meeting_id, discord_user_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS mod_cases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_discord_id TEXT NOT NULL,
+    target_username TEXT NOT NULL DEFAULT '',
+    moderator_discord_id TEXT NOT NULL,
+    moderator_username TEXT NOT NULL DEFAULT '',
+    bab TEXT NOT NULL DEFAULT 'I',
+    pasal_code TEXT NOT NULL,
+    pasal_label TEXT NOT NULL,
+    points INTEGER NOT NULL DEFAULT 1,
+    total_points_after INTEGER NOT NULL DEFAULT 1,
+    action_type TEXT NOT NULL DEFAULT 'warning',
+    reason TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    channel_name TEXT NOT NULL DEFAULT '',
+    send_public_warning INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    reset_at TEXT,
+    unban_at TEXT,
+    unbanned INTEGER NOT NULL DEFAULT 0,
+    approved_by TEXT,
+    revoked_by TEXT,
+    revoke_reason TEXT,
+    log_message_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS mod_staff_evals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_discord_id TEXT NOT NULL,
+    staff_username TEXT NOT NULL DEFAULT '',
+    division TEXT NOT NULL DEFAULT '',
+    pasal_code TEXT NOT NULL,
+    pasal_title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    sanction TEXT NOT NULL DEFAULT '',
+    unilateral_status TEXT NOT NULL DEFAULT '',
+    approved_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
 
@@ -2429,4 +2474,240 @@ export function getTodayStaffChecklist(dateWib: string) {
       division_tasks: divisionTasks,
     };
   });
+}
+
+// ======================= MOD TOOLS (MURPHY GUIDE BOOK) =======================
+
+export const defaultModToolsSettings: ModToolsSettings = {
+  enabled: true,
+  modRoleIds: [],
+  approverRoleIds: [],
+  protectedRoleIds: [],
+  modLogChannelId: '',
+  approvalChannelId: '',
+  requireTwoKeyApproval: true,
+};
+
+export function getModToolsSettings(): ModToolsSettings {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'mod_tools_settings'").get() as
+    | { value: string }
+    | undefined;
+  if (!row) return { ...defaultModToolsSettings };
+  try {
+    const parsed = JSON.parse(row.value) as Partial<ModToolsSettings>;
+    return {
+      enabled: parsed.enabled !== undefined ? Boolean(parsed.enabled) : true,
+      modRoleIds: Array.isArray(parsed.modRoleIds) ? parsed.modRoleIds.map(String) : [],
+      approverRoleIds: Array.isArray(parsed.approverRoleIds) ? parsed.approverRoleIds.map(String) : [],
+      protectedRoleIds: Array.isArray(parsed.protectedRoleIds) ? parsed.protectedRoleIds.map(String) : [],
+      modLogChannelId: String(parsed.modLogChannelId || ''),
+      approvalChannelId: String(parsed.approvalChannelId || ''),
+      requireTwoKeyApproval:
+        parsed.requireTwoKeyApproval !== undefined ? Boolean(parsed.requireTwoKeyApproval) : true,
+    };
+  } catch {
+    return { ...defaultModToolsSettings };
+  }
+}
+
+export function saveModToolsSettings(next: ModToolsSettings): ModToolsSettings {
+  db.prepare(
+    "INSERT INTO settings (key, value) VALUES ('mod_tools_settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).run(JSON.stringify(next));
+  return next;
+}
+
+export function getActiveModPointsForUser(targetDiscordId: string): {
+  totalPoints: number;
+  activeCases: ModCaseRecord[];
+} {
+  const nowIso = new Date().toISOString();
+  const rows = db
+    .prepare(
+      `SELECT * FROM mod_cases
+       WHERE target_discord_id = ?
+         AND status = 'active'
+         AND (reset_at IS NULL OR reset_at > ?)
+       ORDER BY id DESC`
+    )
+    .all(targetDiscordId, nowIso) as unknown as ModCaseRecord[];
+  const totalPoints = rows.reduce((sum, r) => sum + (r.points || 0), 0);
+  return { totalPoints, activeCases: rows };
+}
+
+export function createModCase(input: {
+  target_discord_id: string;
+  target_username: string;
+  moderator_discord_id: string;
+  moderator_username: string;
+  bab: string;
+  pasal_code: string;
+  pasal_label: string;
+  points: number;
+  total_points_after: number;
+  action_type: ModCaseRecord['action_type'];
+  reason: string;
+  evidence: string;
+  channel_name?: string;
+  send_public_warning?: boolean;
+  status: ModCaseStatus;
+  reset_at: string | null;
+  unban_at: string | null;
+  approved_by?: string | null;
+}): ModCaseRecord {
+  const res = db
+    .prepare(
+      `INSERT INTO mod_cases
+       (target_discord_id, target_username, moderator_discord_id, moderator_username, bab, pasal_code, pasal_label,
+        points, total_points_after, action_type, reason, evidence, channel_name, send_public_warning, status, reset_at, unban_at, approved_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.target_discord_id,
+      input.target_username,
+      input.moderator_discord_id,
+      input.moderator_username,
+      input.bab,
+      input.pasal_code,
+      input.pasal_label,
+      input.points,
+      input.total_points_after,
+      input.action_type,
+      input.reason,
+      input.evidence,
+      input.channel_name || '',
+      input.send_public_warning ? 1 : 0,
+      input.status,
+      input.reset_at,
+      input.unban_at,
+      input.approved_by || null
+    );
+  return getModCaseById(Number(res.lastInsertRowid))!;
+}
+
+export function getModCaseById(id: number): ModCaseRecord | undefined {
+  return db.prepare('SELECT * FROM mod_cases WHERE id = ?').get(id) as ModCaseRecord | undefined;
+}
+
+export function updateModCase(
+  id: number,
+  updates: Partial<{
+    status: ModCaseStatus;
+    total_points_after: number;
+    approved_by: string | null;
+    revoked_by: string | null;
+    revoke_reason: string | null;
+    log_message_id: string | null;
+    unbanned: number;
+  }>
+): ModCaseRecord | undefined {
+  const fields: string[] = [];
+  const values: Array<string | number | null> = [];
+  if (updates.status !== undefined) {
+    fields.push('status = ?');
+    values.push(updates.status);
+  }
+  if (updates.total_points_after !== undefined) {
+    fields.push('total_points_after = ?');
+    values.push(updates.total_points_after);
+  }
+  if (updates.approved_by !== undefined) {
+    fields.push('approved_by = ?');
+    values.push(updates.approved_by);
+  }
+  if (updates.revoked_by !== undefined) {
+    fields.push('revoked_by = ?');
+    values.push(updates.revoked_by);
+  }
+  if (updates.revoke_reason !== undefined) {
+    fields.push('revoke_reason = ?');
+    values.push(updates.revoke_reason);
+  }
+  if (updates.log_message_id !== undefined) {
+    fields.push('log_message_id = ?');
+    values.push(updates.log_message_id);
+  }
+  if (updates.unbanned !== undefined) {
+    fields.push('unbanned = ?');
+    values.push(updates.unbanned);
+  }
+  if (fields.length === 0) return getModCaseById(id);
+  values.push(id);
+  db.prepare(`UPDATE mod_cases SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+  return getModCaseById(id);
+}
+
+export function listModCases(filter?: {
+  status?: string;
+  targetDiscordId?: string;
+  limit?: number;
+}): ModCaseRecord[] {
+  const clauses: string[] = [];
+  const args: Array<string | number> = [];
+  if (filter?.status && filter.status !== 'all') {
+    clauses.push('status = ?');
+    args.push(filter.status);
+  }
+  if (filter?.targetDiscordId) {
+    clauses.push('target_discord_id = ?');
+    args.push(filter.targetDiscordId);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  args.push(filter?.limit || 150);
+  return db
+    .prepare(`SELECT * FROM mod_cases ${where} ORDER BY id DESC LIMIT ?`)
+    .all(...args) as unknown as ModCaseRecord[];
+}
+
+export function listDueTempBans(): ModCaseRecord[] {
+  const nowIso = new Date().toISOString();
+  return db
+    .prepare(
+      `SELECT * FROM mod_cases
+       WHERE status = 'active'
+         AND unbanned = 0
+         AND unban_at IS NOT NULL
+         AND unban_at <= ?
+       ORDER BY id ASC`
+    )
+    .all(nowIso) as unknown as ModCaseRecord[];
+}
+
+export function createModStaffEval(input: {
+  staff_discord_id: string;
+  staff_username: string;
+  division: string;
+  pasal_code: string;
+  pasal_title: string;
+  description: string;
+  sanction: string;
+  unilateral_status: string;
+  approved_by: string;
+}): ModStaffEvalRecord {
+  const res = db
+    .prepare(
+      `INSERT INTO mod_staff_evals
+       (staff_discord_id, staff_username, division, pasal_code, pasal_title, description, sanction, unilateral_status, approved_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.staff_discord_id,
+      input.staff_username,
+      input.division,
+      input.pasal_code,
+      input.pasal_title,
+      input.description,
+      input.sanction,
+      input.unilateral_status,
+      input.approved_by
+    );
+  return db
+    .prepare('SELECT * FROM mod_staff_evals WHERE id = ?')
+    .get(Number(res.lastInsertRowid)) as unknown as ModStaffEvalRecord;
+}
+
+export function listModStaffEvals(limit = 100): ModStaffEvalRecord[] {
+  return db
+    .prepare('SELECT * FROM mod_staff_evals ORDER BY id DESC LIMIT ?')
+    .all(limit) as unknown as ModStaffEvalRecord[];
 }

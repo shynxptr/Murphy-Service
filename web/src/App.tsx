@@ -5,6 +5,7 @@ import {
   Bell,
   Calendar,
   EyeOff,
+  Gavel,
   Handshake,
   Hash,
   LayoutDashboard,
@@ -58,6 +59,9 @@ const AspirationsView = lazy(() =>
 const WarningsView = lazy(() =>
   import('./components/WarningsView').then((m) => ({ default: m.WarningsView }))
 );
+const ModToolsView = lazy(() =>
+  import('./components/ModToolsView').then((m) => ({ default: m.ModToolsView }))
+);
 const AuditLogsView = lazy(() =>
   import('./components/AuditLogsView').then((m) => ({ default: m.AuditLogsView }))
 );
@@ -80,6 +84,7 @@ type Page =
   | 'events'
   | 'aspirations'
   | 'warnings'
+  | 'modtools'
   | 'stafftracker'
   | 'audit'
   | 'settings';
@@ -192,6 +197,7 @@ export default function App() {
     { id: 'events', label: 'Event & Survei', icon: Calendar },
     { id: 'aspirations', label: 'Aspirasi', icon: Lightbulb },
     { id: 'warnings', label: 'Warnings', icon: AlertTriangle },
+    { id: 'modtools', label: 'Mod Tools', icon: Gavel },
     ...(user.role === 'superadmin'
       ? [
           { id: 'stafftracker' as Page, label: 'Staff Tracker', icon: Activity },
@@ -364,6 +370,7 @@ export default function App() {
           {page === 'events' && <EventsView />}
           {page === 'aspirations' && <AspirationsView />}
           {page === 'warnings' && <WarningsView user={user} />}
+          {page === 'modtools' && <ModToolsView user={user} />}
           {page === 'stafftracker' && user.role === 'superadmin' && (
             <StaffTrackerView onOpenChat={(id, name) => void handleOpenQuickChat(id, name)} />
           )}

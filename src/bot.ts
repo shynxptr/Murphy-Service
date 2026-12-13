@@ -11,6 +11,7 @@ import {
   EmbedBuilder,
   Events,
   GatewayIntentBits,
+  GuildMember,
   ModalBuilder,
   Partials,
   REST,
@@ -58,6 +59,13 @@ import {
   handleCustomRoleInteraction,
   handleCustomRolePrefixCommand,
 } from './customRole.js';
+import {
+  buildModPanelPayload,
+  handleModPanelPrefixCommand,
+  handleModToolsInteraction,
+  isModAllowed,
+  startModToolsSchedulers,
+} from './modTools.js';
 import {
   compressImageBuffer,
   downloadImageBuffer,
@@ -622,6 +630,9 @@ async function registerSlashCommands(): Promise<void> {
           .addIntegerOption((o) => o.setName('id').setDescription('ID Pendaftaran').setRequired(true))
           .addStringOption((o) => o.setName('alasan').setDescription('Alasan penolakan').setRequired(true))
       ),
+    new SlashCommandBuilder()
+      .setName('modpanel')
+      .setDescription('Buka Panel Moderasi Murphy (Guide Book Pasal, Poin, Banding & Two-Key Approval)'),
   ].map((c) => c.toJSON());
 
   const rest = new REST({ version: '10' }).setToken(config.discordToken);
@@ -651,8 +662,14 @@ discordClient.on(Events.MessageCreate, async (message) => {
     });
   }
 
-  // Handle guild prefix shortcuts (!mrole, !mcolor, !micon, !mname, !mshare, !munshare)
+  // Handle guild prefix shortcuts (!modpanel, !mod, !mrole, !mcolor, !micon, !mname, !mshare, !munshare)
   if (message.guild && message.content.startsWith('!')) {
+    const modHandled = await handleModPanelPrefixCommand(message).catch((err) => {
+      console.error('[Bot] Error prefix modpanel:', err);
+      return false;
+    });
+    if (modHandled) return;
+
     const handled = await handleCustomRolePrefixCommand(message).catch((err) => {
       console.error('[Bot] Error prefix mrole:', err);
       return false;
@@ -822,6 +839,11 @@ discordClient.on(Events.InteractionCreate, async (interaction: Interaction) => {
       return;
     }
 
+    // 0c. Murphy Mod Tools interactions (mt_*)
+    if (await handleModToolsInteraction(interaction)) {
+      return;
+    }
+
     // 0c. Autocomplete (/daftar & /turnamen)
     if (interaction.isAutocomplete()) {
       if (interaction.commandName === 'daftar') {
@@ -836,6 +858,26 @@ discordClient.on(Events.InteractionCreate, async (interaction: Interaction) => {
 
     // 1. Slash Commands
     if (interaction.isChatInputCommand()) {
+      if (interaction.commandName === 'modpanel') {
+        if (!interaction.guild || !interaction.member) {
+          await interaction.reply({ content: '❌ Hanya bisa dipakai di dalam server.', ephemeral: true });
+          return;
+        }
+        const member =
+          interaction.member instanceof GuildMember
+            ? interaction.member
+            : await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+        if (!member || !isModAllowed(member)) {
+          await interaction.reply({
+            content: '⛔ Hanya Tim Moderator / Koordinator / Admin yang dapat membuka Panel Moderasi.',
+            ephemeral: true,
+          });
+          return;
+        }
+        await interaction.reply(buildModPanelPayload());
+        return;
+      }
+
       if (interaction.commandName === 'daftar') {
         await handleTournamentDaftarCommand(interaction);
         return;
@@ -1179,6 +1221,7 @@ discordClient.once(Events.ClientReady, async (client) => {
   console.log(`[Bot] Login sebagai ${client.user.tag}`);
   await registerSlashCommands();
   startStaffTrackerSchedulers(client);
+  startModToolsSchedulers(client, config.guildId);
   void syncSeasonalStaffFromGuild(client);
 });
 

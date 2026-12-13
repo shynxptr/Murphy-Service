@@ -420,3 +420,56 @@ export interface StaffActivityLog {
   date_wib: string;
   created_at: string;
 }
+
+export interface ModToolsSettings {
+  enabled: boolean;
+  modRoleIds: string[];
+  approverRoleIds: string[];
+  protectedRoleIds: string[];
+  modLogChannelId: string;
+  approvalChannelId: string;
+  requireTwoKeyApproval: boolean;
+}
+
+export type ModCaseStatus = 'pending_approval' | 'active' | 'revoked' | 'rejected';
+
+export interface ModCaseRecord {
+  id: number;
+  target_discord_id: string;
+  target_username: string;
+  moderator_discord_id: string;
+  moderator_username: string;
+  bab: string;
+  pasal_code: string;
+  pasal_label: string;
+  points: number;
+  total_points_after: number;
+  action_type: 'warning' | 'timeout_1h' | 'timeout_24h' | 'kick' | 'temp_ban_7d' | 'temp_ban_14d' | 'perm_ban';
+  reason: string;
+  evidence: string;
+  channel_name: string;
+  send_public_warning: number;
+  status: ModCaseStatus;
+  reset_at: string | null;
+  unban_at: string | null;
+  unbanned: number;
+  approved_by: string | null;
+  revoked_by: string | null;
+  revoke_reason: string | null;
+  log_message_id: string | null;
+  created_at: string;
+}
+
+export interface ModStaffEvalRecord {
+  id: number;
+  staff_discord_id: string;
+  staff_username: string;
+  division: string;
+  pasal_code: string;
+  pasal_title: string;
+  description: string;
+  sanction: string;
+  unilateral_status: string;
+  approved_by: string;
+  created_at: string;
+}
